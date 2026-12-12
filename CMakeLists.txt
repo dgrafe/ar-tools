@@ -8,6 +8,13 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(OpenSSL REQUIRED)
 find_package(GTest REQUIRED)
 
+# FUSE3 for the ar-fuse filesystem (optional; only built if available).
+find_path(FUSE3_INCLUDE_DIR fuse3/fuse.h)
+find_library(FUSE3_LIBRARY fuse3)
+if(FUSE3_INCLUDE_DIR AND FUSE3_LIBRARY)
+  set(FUSE3_FOUND TRUE)
+endif()
+
 # rapidjson is a header-only library. Prefer a system package; fall back to
 # fetching a pinned release if none is installed.
 find_package(RapidJSON QUIET)
@@ -90,6 +97,13 @@ target_link_libraries(ar-wallet PRIVATE artools)
 add_executable(ar-drive ar-drive/main.cpp)
 target_link_libraries(ar-drive PRIVATE artools)
 
+# ar-fuse: FUSE filesystem for ArFS drives (only built when FUSE3 is present).
+if(FUSE3_FOUND)
+  add_executable(ar-fuse ar-fuse/main.cpp)
+  target_include_directories(ar-fuse PRIVATE ${FUSE3_INCLUDE_DIR})
+  target_link_libraries(ar-fuse PRIVATE artools ${FUSE3_LIBRARY})
+endif()
+
 # --- Tests -------------------------------------------------------------------
 enable_testing()
 add_subdirectory(tests)
@@ -100,4 +114,7 @@ install(TARGETS artools ar-wallet ar-drive
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+if(FUSE3_FOUND)
+  install(TARGETS ar-fuse RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
 install(DIRECTORY libartools/inc/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})

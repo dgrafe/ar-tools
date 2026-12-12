@@ -1,0 +1,602 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Copyright (C) 2026 Daniel Grafe <dgrafe@dgrafe.de>
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+// ar-fuse: mount an ArFS drive as a FUSE filesystem.
+//
+// Mounts a single ArDrive drive at a mountpoint. The drive's folder tree is
+// built from its state (DriveReader::readDrive); file data is fetched lazily
+// from the gateway on first access and cached in a local buffer directory, so
+// subsequent reads are served from disk without network access.
+
+#define FUSE_USE_VERSION 30
+#include <fuse3/fuse.h>
+
+#include <cerrno>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <termios.h>
+#include <unistd.h>
+
+#include <arfs/DriveReader.h>
+#include <arfs/DriveStateCache.h>
+#include <arfs/Drives.h>
+#include <arfs/UUID.h>
+#include <crypto/bip39.h>
+#include <crypto/jwk.h>
+#include <crypto/pem.h>
+#include <wallet.h>
+
+namespace {
+
+// Default buffer directory for lazily-fetched file data.
+constexpr const char *kDefaultBufferDir = ".ar-tools/fuse";
+
+// ---------------------------------------------------------------------------
+// Wallet loading (mirrors ar-drive/main.cpp)
+// ---------------------------------------------------------------------------
+
+std::string readSecretLine() {
+  std::string line;
+  termios saved{};
+  const bool haveTty = isatty(STDIN_FILENO) == 1 &&
+                       tcgetattr(STDIN_FILENO, &saved) == 0;
+  if (haveTty) {
+    termios masked = saved;
+    masked.c_lflag &= ~static_cast<tcflag_t>(ECHO);
+    tcsetattr(STDIN_FILENO, TCSAFLUSH, &masked);
+  }
+  std::getline(std::cin, line);
+  if (haveTty) {
+    tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved);
+    std::cout << std::endl;
+  }
+  return line;
+}
+
+void parseGateway(const std::string &value, std::string &host,
+                  std::string &port) {
+  if (value.empty()) throw std::runtime_error("--gateway requires a hostname");
+  const auto colon = value.rfind(':');
+  if (colon == std::string::npos) {
+    host = value;
+    port = "443";
+    return;
+  }
+  host = value.substr(0, colon);
+  port = value.substr(colon + 1);
+  if (host.empty() || port.empty())
+    throw std::runtime_error("--gateway requires 'host[:port]'");
+}
+
+artools::wallet::WalletInstance_t loadWallet(char **argv, int argc,
+                                             int start) {
+  artools::wallet::WalletInstance_t wallet;
+  for (int i = start; i < argc; ++i) {
+    std::string opt = argv[i];
+    if (opt == "--mnemonic") {
+      std::string phrase;
+      if (i + 1 < argc && argv[i + 1][0] != '-') {
+        phrase = argv[++i];
+      } else {
+        std::cout << "Enter mnemonic phrase: " << std::flush;
+        phrase = readSecretLine();
+      }
+      artools::crypto::BIP39 bip39;
+      if (!bip39.initFromMnemonicString(phrase))
+        throw std::runtime_error("Invalid mnemonic phrase");
+      wallet = artools::wallet::create(artools::crypto::JWK(bip39));
+    } else if (opt == "--jwk") {
+      if (i + 1 >= argc) throw std::runtime_error("--jwk requires a file path");
+      artools::crypto::JWK jwk(argv[++i]);
+      wallet = artools::wallet::create(jwk);
+    } else if (opt == "--pem") {
+      if (i + 1 >= argc || argv[i + 1][0] == '-')
+        throw std::runtime_error("--pem requires a file path");
+      artools::crypto::PEM pem(argv[++i]);
+      wallet = artools::wallet::create(pem);
+    } else if (opt == "--password" || opt == "--gateway" || opt == "--buffer") {
+      if (i + 1 < argc && argv[i + 1][0] != '-') ++i;
+    } else if (!opt.empty() && opt[0] == '-') {
+      throw std::runtime_error("unknown global option '" + opt + "'");
+    }
+  }
+  // Unlike ar-drive/ar-wallet, ar-fuse does NOT fall back to the default PEM
+  // file: a public drive needs no wallet at all. If no wallet source option
+  // was given, return a null wallet so the caller can decide.
+  return wallet;
+}
+
+// ---------------------------------------------------------------------------
+// FUSE filesystem state
+// ---------------------------------------------------------------------------
+
+// The filesystem context shared across FUSE callbacks.
+struct FuseContext {
+  // The drive's current state (folder tree + file metadata).
+  artools::arfs::DriveState state;
+  // The drive id (UUID).
+  std::string driveId;
+  // The drive password (for private drives).
+  std::string password;
+  // The drive's signature type and key derivation (for fetchFileData).
+  std::string signatureType;
+  std::string driveKeyDerivation;
+  // The reader used to fetch file data.
+  std::unique_ptr<artools::arfs::DriveReader> reader;
+  // Buffer directory for lazily-fetched file data.
+  std::filesystem::path bufferDir;
+  // Guards the buffer cache.
+  std::mutex mutex;
+  // Maps a file id to its cached buffer path (empty if not yet fetched).
+  std::map<std::string, std::string> fileCache;
+};
+
+// Returns the FuseContext from the FUSE private data.
+FuseContext *ctx() {
+  return static_cast<FuseContext *>(fuse_get_context()->private_data);
+}
+
+// Builds the full path for a file's buffer entry.
+std::filesystem::path bufferPath(FuseContext *c, const std::string &fileId) {
+  return c->bufferDir / (fileId + ".bin");
+}
+
+// ---------------------------------------------------------------------------
+// FUSE operations
+// ---------------------------------------------------------------------------
+
+// getattr: report metadata for a path.
+int opGetattr(const char *path, struct stat *st, struct fuse_file_info *) {
+  memset(st, 0, sizeof(*st));
+  FuseContext *c = ctx();
+  std::string p = path;
+
+  if (p == "/") {
+    // The mount root is the drive itself.
+    st->st_mode = S_IFDIR | 0755;
+    st->st_nlink = 2;
+    return 0;
+  }
+
+  // Strip the leading slash and split into components.
+  std::string rel = p.substr(1);
+  if (rel.empty()) {
+    st->st_mode = S_IFDIR | 0755;
+    st->st_nlink = 2;
+    return 0;
+  }
+
+  // Find the entity by path. The drive root folder is the first component.
+  // We resolve the path by walking the folder tree.
+  std::vector<std::string> parts;
+  std::size_t pos = 0;
+  while (pos < rel.size()) {
+    auto slash = rel.find('/', pos);
+    if (slash == std::string::npos) {
+      parts.push_back(rel.substr(pos));
+      break;
+    }
+    parts.push_back(rel.substr(pos, slash - pos));
+    pos = slash + 1;
+  }
+
+  // The first component must be the drive's root folder name.
+  const std::string &rootName = c->state.drive.name;
+  if (parts.empty() || parts[0] != rootName) return -ENOENT;
+
+  // Walk the folder tree from the root folder.
+  std::string currentFolder = c->state.drive.rootFolderId;
+  for (std::size_t i = 1; i < parts.size(); ++i) {
+    const std::string &name = parts[i];
+    bool found = false;
+    // Look for a subfolder with this name.
+    for (const auto &[id, f] : c->state.folders) {
+      if (f.parentFolderId == currentFolder && f.name == name) {
+        currentFolder = id;
+        found = true;
+        break;
+      }
+    }
+    if (found) {
+      // If this is the last component, it's a directory.
+      if (i == parts.size() - 1) {
+        st->st_mode = S_IFDIR | 0755;
+        st->st_nlink = 2;
+        return 0;
+      }
+      continue;
+    }
+    // Look for a file with this name in the current folder.
+    for (const auto &[id, f] : c->state.files) {
+      if (f.parentFolderId == currentFolder && f.name == name) {
+        if (i != parts.size() - 1) return -ENOENT;
+        st->st_mode = S_IFREG | 0444;
+        st->st_nlink = 1;
+        st->st_size = static_cast<off_t>(f.size);
+        return 0;
+      }
+    }
+    return -ENOENT;
+  }
+
+  // Reached the end: it's a directory.
+  st->st_mode = S_IFDIR | 0755;
+  st->st_nlink = 2;
+  return 0;
+}
+
+// readdir: list the contents of a directory.
+int opReaddir(const char *path, void *buf, fuse_fill_dir_t filler,
+              off_t, struct fuse_file_info *, enum fuse_readdir_flags) {
+  FuseContext *c = ctx();
+  std::string p = path;
+
+  filler(buf, ".", nullptr, 0, FUSE_FILL_DIR_PLUS);
+  filler(buf, "..", nullptr, 0, FUSE_FILL_DIR_PLUS);
+
+  // The root lists the drive name (a single directory).
+  if (p == "/") {
+    filler(buf, c->state.drive.name.c_str(), nullptr, 0, FUSE_FILL_DIR_PLUS);
+    return 0;
+  }
+
+  // Resolve the path to a folder id.
+  std::string rel = p.substr(1);
+  std::vector<std::string> parts;
+  std::size_t pos = 0;
+  while (pos < rel.size()) {
+    auto slash = rel.find('/', pos);
+    if (slash == std::string::npos) {
+      parts.push_back(rel.substr(pos));
+      break;
+    }
+    parts.push_back(rel.substr(pos, slash - pos));
+    pos = slash + 1;
+  }
+
+  const std::string &rootName = c->state.drive.name;
+  if (parts.empty() || parts[0] != rootName) return -ENOENT;
+
+  std::string currentFolder = c->state.drive.rootFolderId;
+  for (std::size_t i = 1; i < parts.size(); ++i) {
+    const std::string &name = parts[i];
+    bool found = false;
+    for (const auto &[id, f] : c->state.folders) {
+      if (f.parentFolderId == currentFolder && f.name == name) {
+        currentFolder = id;
+        found = true;
+        break;
+      }
+    }
+    if (!found) return -ENOENT;
+  }
+
+  // List subfolders.
+  for (const auto &[id, f] : c->state.folders) {
+    if (f.parentFolderId == currentFolder)
+      filler(buf, f.name.c_str(), nullptr, 0, FUSE_FILL_DIR_PLUS);
+  }
+  // List files.
+  for (const auto &[id, f] : c->state.files) {
+    if (f.parentFolderId == currentFolder)
+      filler(buf, f.name.c_str(), nullptr, 0, FUSE_FILL_DIR_PLUS);
+  }
+  return 0;
+}
+
+// open: prepare a file for reading. We don't need to do anything here; the
+// data is fetched lazily in read().
+int opOpen(const char *, struct fuse_file_info *) { return 0; }
+
+// read: return file data, fetching it lazily from the gateway on first access.
+int opRead(const char *path, char *buf, std::size_t size, off_t offset,
+           struct fuse_file_info *) {
+  FuseContext *c = ctx();
+  std::string p = path;
+
+  // Resolve the path to a file id.
+  std::string rel = p.substr(1);
+  std::vector<std::string> parts;
+  std::size_t pos = 0;
+  while (pos < rel.size()) {
+    auto slash = rel.find('/', pos);
+    if (slash == std::string::npos) {
+      parts.push_back(rel.substr(pos));
+      break;
+    }
+    parts.push_back(rel.substr(pos, slash - pos));
+    pos = slash + 1;
+  }
+
+  const std::string &rootName = c->state.drive.name;
+  if (parts.empty() || parts[0] != rootName) return -ENOENT;
+
+  std::string currentFolder = c->state.drive.rootFolderId;
+  std::string fileId;
+  for (std::size_t i = 1; i < parts.size(); ++i) {
+    const std::string &name = parts[i];
+    bool found = false;
+    for (const auto &[id, f] : c->state.folders) {
+      if (f.parentFolderId == currentFolder && f.name == name) {
+        currentFolder = id;
+        found = true;
+        break;
+      }
+    }
+    if (found) continue;
+    // Look for a file.
+    for (const auto &[id, f] : c->state.files) {
+      if (f.parentFolderId == currentFolder && f.name == name) {
+        if (i != parts.size() - 1) return -ENOENT;
+        fileId = id;
+        found = true;
+        break;
+      }
+    }
+    if (!found) return -ENOENT;
+  }
+  if (fileId.empty()) return -EISDIR;
+
+  // Fetch the file data lazily (once) and cache it in the buffer directory.
+  std::string data;
+  {
+    std::lock_guard<std::mutex> lock(c->mutex);
+    auto it = c->fileCache.find(fileId);
+    if (it != c->fileCache.end()) {
+      // Already cached: read from the buffer file.
+      std::ifstream in(bufferPath(c, fileId), std::ios::binary);
+      if (in) {
+        std::string cached((std::istreambuf_iterator<char>(in)),
+                           std::istreambuf_iterator<char>());
+        data = std::move(cached);
+      }
+    }
+  }
+
+  if (data.empty()) {
+    // Not cached yet: fetch from the gateway.
+    const auto &file = c->state.files.at(fileId);
+    data = c->reader->fetchFileData(
+        c->driveId, fileId, file.dataTxId, file.cipher, file.cipherIv,
+        c->signatureType, c->driveKeyDerivation, c->password);
+
+    // Write to the buffer directory.
+    std::lock_guard<std::mutex> lock(c->mutex);
+    std::filesystem::create_directories(c->bufferDir);
+    std::ofstream out(bufferPath(c, fileId), std::ios::binary);
+    if (out) {
+      out.write(data.data(), static_cast<std::streamsize>(data.size()));
+      c->fileCache[fileId] = bufferPath(c, fileId).string();
+    }
+  }
+
+  // Serve the requested range.
+  if (offset >= static_cast<off_t>(data.size())) return 0;
+  std::size_t available = data.size() - static_cast<std::size_t>(offset);
+  std::size_t toCopy = std::min(size, available);
+  memcpy(buf, data.data() + offset, toCopy);
+  return static_cast<int>(toCopy);
+}
+
+// ---------------------------------------------------------------------------
+// FUSE operations table
+// ---------------------------------------------------------------------------
+
+fuse_operations makeOperations() {
+  fuse_operations ops{};
+  ops.getattr = opGetattr;
+  ops.readdir = opReaddir;
+  ops.open = opOpen;
+  ops.read = opRead;
+  return ops;
+}
+
+// ---------------------------------------------------------------------------
+// CLI
+// ---------------------------------------------------------------------------
+
+void printUsage(const char *prog) {
+  std::cerr << "Usage: " << prog << " <command> [options]\n\n"
+            << "Commands:\n"
+            << "  mount <drive-id|drive-name> <mountpoint> [--password <pw>] "
+               "[--buffer <dir>]\n"
+            << "        mount an ArFS drive as a FUSE filesystem\n"
+            << "  help            show this help\n"
+            << "  version         show the version\n\n"
+            << "Global options (select the wallet source):\n"
+            << "  --mnemonic [\"<phrase>\"]  load wallet from a BIP-39 mnemonic "
+               "phrase; without a phrase, prompt for it\n"
+            << "  --jwk <path>            load wallet from a JWK file\n"
+            << "  --pem <path>            load wallet from a PEM file (overrides "
+               "the default)\n"
+            << "  --gateway <host[:port]> use a custom Arweave gateway "
+               "(default: turbo-gateway.com:443)\n\n"
+            << "If no wallet source is given, the default PEM file "
+               "~/.ar-tools/wallet.pem is used.\n";
+}
+
+int cmdMount(const artools::wallet::WalletInstance_t &wallet, char **argv,
+             int argc, int start) {
+  if (start + 1 >= argc)
+    throw std::runtime_error(
+        "mount requires <drive-id|drive-name> <mountpoint>");
+  std::string idOrName = argv[start++];
+  std::string mountpoint = argv[start++];
+
+  std::string password, gateway, bufferDir;
+  for (int i = start; i < argc; ++i) {
+    std::string opt = argv[i];
+    if (opt == "--password") {
+      if (i + 1 < argc && argv[i + 1][0] != '-') {
+        password = argv[++i];
+      } else {
+        std::cout << "Enter drive password: " << std::flush;
+        password = readSecretLine();
+      }
+    } else if (opt == "--gateway") {
+      if (i + 1 >= argc)
+        throw std::runtime_error("--gateway requires a value");
+      gateway = argv[++i];
+    } else if (opt == "--buffer") {
+      if (i + 1 >= argc)
+        throw std::runtime_error("--buffer requires a path");
+      bufferDir = argv[++i];
+    } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
+      if (opt == "--mnemonic") {
+        if (i + 1 < argc && argv[i + 1][0] != '-') ++i;
+      } else {
+        if (i + 1 >= argc)
+          throw std::runtime_error(opt + " requires a file path");
+        ++i;
+      }
+    } else {
+      throw std::runtime_error("unknown option '" + opt + "'");
+    }
+  }
+
+  // Resolve the gateway.
+  std::string host = artools::arfs::DriveReader::kHost;
+  std::string port = artools::arfs::DriveReader::kPort;
+  if (!gateway.empty()) parseGateway(gateway, host, port);
+
+  // Resolve the drive id (accepts a UUID or a drive name).
+  std::string driveId = idOrName;
+  if (!artools::arfs::UUID::isValid(idOrName)) {
+    // A drive name needs to be resolved by listing the wallet's drives. This
+    // requires a wallet; without one, only a UUID can be used.
+    if (!wallet)
+      throw std::runtime_error(
+          "resolving a drive by name requires a wallet (--mnemonic/--jwk/--pem)");
+    artools::arfs::Drives drives(wallet->getPEM(), host, port);
+    auto list = drives.listDrives(wallet->getWalletAddress(), password);
+    bool found = false;
+    for (const auto &d : list) {
+      if (d.name == idOrName) {
+        driveId = d.driveId;
+        found = true;
+        break;
+      }
+    }
+    if (!found) throw std::runtime_error("drive not found: " + idOrName);
+  }
+
+  // Read the drive state. A public drive needs no wallet; a private drive
+  // needs the owning wallet and the password.
+  std::unique_ptr<artools::arfs::DriveReader> reader;
+  if (wallet)
+    reader = std::make_unique<artools::arfs::DriveReader>(wallet->getPEM(),
+                                                          host, port);
+  else
+    reader = std::make_unique<artools::arfs::DriveReader>(host, port);
+  auto state = reader->readDrive(driveId, password);
+
+  // Set up the FUSE context.
+  auto c = std::make_unique<FuseContext>();
+  c->state = std::move(state);
+  c->driveId = driveId;
+  c->password = password;
+  c->signatureType = c->state.drive.signatureType;
+  c->driveKeyDerivation = c->state.drive.driveKeyDerivation;
+  c->reader = std::move(reader);
+
+  // Default buffer directory: ~/.ar-tools/fuse/<drive-id>.
+  if (bufferDir.empty()) {
+    const char *home = std::getenv("HOME");
+    std::filesystem::path base = home ? std::filesystem::path(home)
+                                      : std::filesystem::current_path();
+    bufferDir = (base / kDefaultBufferDir / driveId).string();
+  }
+  c->bufferDir = bufferDir;
+  std::filesystem::create_directories(c->bufferDir);
+
+  std::cout << "Mounting drive " << driveId << " (" << c->state.drive.name
+            << ") at " << mountpoint << std::endl;
+  std::cout << "Buffer: " << bufferDir << std::endl;
+
+  // Run the FUSE event loop. We use the low-level fuse_new/fuse_mount API so
+  // we can pass our context as private_data. fuse_new parses only the option
+  // arguments; the mountpoint is passed separately to fuse_mount.
+  std::string fsname = "ar-fuse-" + driveId;
+  std::string opts = "-ofsname=" + fsname;
+  std::vector<char *> fuseArgs;
+  std::string prog = "ar-fuse";
+  fuseArgs.push_back(const_cast<char *>(prog.c_str()));
+  fuseArgs.push_back(const_cast<char *>(opts.c_str()));
+
+  struct fuse_args args = FUSE_ARGS_INIT(
+      static_cast<int>(fuseArgs.size()), fuseArgs.data());
+  fuse_operations ops = makeOperations();
+  struct fuse *fuse = fuse_new(&args, &ops, sizeof(fuse_operations), c.get());
+  if (!fuse) {
+    fuse_opt_free_args(&args);
+    throw std::runtime_error("fuse_new failed");
+  }
+  int ret = fuse_mount(fuse, mountpoint.c_str());
+  if (ret != 0) {
+    fuse_destroy(fuse);
+    fuse_opt_free_args(&args);
+    throw std::runtime_error("fuse_mount failed");
+  }
+  ret = fuse_loop(fuse);
+  fuse_unmount(fuse);
+  fuse_destroy(fuse);
+  fuse_opt_free_args(&args);
+  return ret;
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+  if (argc < 2) {
+    printUsage(argv[0]);
+    return 1;
+  }
+
+  const std::string command = argv[1];
+
+  try {
+    if (command == "help" || command == "-h" || command == "--help") {
+      printUsage(argv[0]);
+      return 0;
+    }
+    if (command == "version" || command == "--version") {
+      std::cout << "ar-tools " ARTOOLS_VERSION << std::endl;
+      return 0;
+    }
+
+    auto wallet = loadWallet(argv, argc, 2);
+
+    if (command == "mount") return cmdMount(wallet, argv, argc, 2);
+
+    std::cerr << "Error: unknown command '" << command << "'\n";
+    printUsage(argv[0]);
+    return 1;
+  } catch (const std::exception &e) {
+    std::cerr << "Error: " << e.what() << std::endl;
+    return 1;
+  }
+}

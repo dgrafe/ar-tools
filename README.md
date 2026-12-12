@@ -32,6 +32,8 @@ ar-tools/
 │   └── main.cpp                # ar-wallet CLI utility
 ├── ar-drive/
 │   └── main.cpp                # ar-drive CLI utility (ArFS drives)
+├── ar-fuse/
+│   └── main.cpp                # ar-fuse CLI utility (FUSE filesystem, optional)
 ├── libartools/
 │   ├── inc/                    # Public headers
 │   │   ├── crypto/
@@ -121,6 +123,7 @@ The build artifacts are placed in `build/`:
 - `build/libartools.so` – the library
 - `build/ar-wallet` – the wallet CLI utility
 - `build/ar-drive` – the ArFS drives CLI utility
+- `build/ar-fuse` – the FUSE filesystem CLI utility (only when FUSE3 is available)
 - `build/tests/ar-test` – the test binary
 
 ## User Documentation: `ar-wallet`
@@ -383,8 +386,10 @@ Each command provides command-specific help: `ar-drive <command> --help`.
 | `--pem <path>` | Loads the wallet from a PEM file (overrides the default) |
 | `--gateway <host[:port]>` | Custom Arweave gateway (default: `turbo-gateway.com:443`) |
 
-If **no** source is given, the default wallet at `~/.ar-tools/wallet.pem` is
-used.
+A **public** drive needs no wallet at all, so you can read it without any
+wallet option. A **private** (encrypted) drive needs the owning wallet; if no
+wallet option is given, `ar-drive` falls back to the default wallet at
+`~/.ar-tools/wallet.pem`.
 
 ### Examples
 
@@ -398,7 +403,16 @@ ar-drive list-drives --password "drive-password"
 # List drives of a wallet from a JWK file
 ar-drive list-drives --jwk wallet.json
 
-# Show a drive's metadata (by UUID)
+# Show a public drive's metadata (no wallet needed)
+ar-drive drive-info 37d46929-9f13-4eaf-9037-c64ed2b63388
+
+# List the files of a public drive (no wallet needed)
+ar-drive list-files 37d46929-9f13-4eaf-9037-c64ed2b63388
+
+# Download a file from a public drive (no wallet needed)
+ar-drive download 37d46929-9f13-4eaf-9037-c64ed2b63388 1.txt
+
+# Show a private drive's metadata (by UUID)
 ar-drive drive-info 0a8f3584-66d6-4f12-be10-95356efd0356 --password "pw"
 
 # Show a drive's metadata (by name)
@@ -549,6 +563,78 @@ The generic primitives are exposed as reusable classes:
 - `crypto::AESGCM` — AES-256-GCM authenticated decryption.
 - `crypto::Argon2idV1` — Argon2id password stretching (ArFS v0.16).
 - `arfs::DriveKeyVersions` — ArFS v0.17 drive key versions (key ring).
+
+## User Documentation: `ar-fuse`
+
+`ar-fuse` mounts an ArFS drive as a **FUSE filesystem**, so you can browse and
+read a drive's files as if they were local. It is built only when FUSE3
+(`libfuse3-dev`) is available.
+
+### Invocation
+
+```
+ar-fuse <command> [options]
+```
+
+### Commands
+
+| Command | Description |
+|---|---|
+| `mount <drive-id\|drive-name> <mountpoint> [--password <pw>] [--buffer <dir>]` | Mounts an ArFS drive as a FUSE filesystem |
+| `help` | Shows the help |
+| `version` | Shows the version |
+
+### Global Options (Wallet Source)
+
+| Option | Description |
+|---|---|
+| `--mnemonic ["<phrase>"]` | Loads the wallet from a BIP-39 phrase; without a phrase, prompts interactively |
+| `--jwk <path>` | Loads the wallet from a JWK file |
+| `--pem <path>` | Loads the wallet from a PEM file |
+| `--gateway <host[:port]>` | Custom Arweave gateway (default: `turbo-gateway.com:443`) |
+
+Unlike `ar-drive`/`ar-wallet`, `ar-fuse` does **not** fall back to the default
+PEM file. A **public** drive needs no wallet at all, so you can mount it
+without any wallet option. A **private** drive requires the owning wallet
+(`--mnemonic`/`--jwk`/`--pem`) and the drive password.
+
+### Examples
+
+```bash
+# Mount a public drive (no wallet needed)
+ar-fuse mount 37d46929-9f13-4eaf-9037-c64ed2b63388 /mnt/ardrive
+
+# Mount a private drive (wallet + password)
+ar-fuse mount 0a8f3584-66d6-4f12-be10-95356efd0356 /mnt/ardrive \
+    --jwk wallet.json --password "pw"
+
+# Mount a private drive by name with a custom buffer directory
+ar-fuse mount "My Drive" /mnt/ardrive --jwk wallet.json --password "pw" \
+    --buffer /tmp/ardrive-cache
+
+# Browse the mounted drive
+ls /mnt/ardrive/testdrive/
+cat /mnt/ardrive/testdrive/lorem.txt
+
+# Unmount when done
+fusermount3 -u /mnt/ardrive
+```
+
+### How it works
+
+- The drive's folder tree is built from its state (`DriveReader::readDrive`).
+- File data is fetched **lazily**: on the first read of a file, the data is
+  downloaded from the gateway and written to a local **buffer directory**
+  (default `~/.ar-tools/fuse/<drive-id>/`). Subsequent reads are served from
+  the buffer without network access.
+- The mount root contains a single directory named after the drive; folders
+  and files appear beneath it.
+
+### Requirements
+
+- FUSE3 (`libfuse3-dev`) must be installed to build `ar-fuse`.
+- Mounting requires the `/dev/fuse` device and appropriate permissions (root,
+  or `user_allow_other` in `/etc/fuse.conf`).
 
 ## References
 

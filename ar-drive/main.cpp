@@ -262,12 +262,8 @@ artools::wallet::WalletInstance_t loadWallet(char **argv, int argc, int start) {
     // it here. It is consumed by the command handler.
   }
 
-  // No explicit source given: fall back to the default PEM file.
-  if (!wallet) {
-    artools::crypto::PEM pem(defaultPemPath());
-    wallet = artools::wallet::create(pem);
-  }
-
+  // No explicit source given: return a null wallet. The caller falls back to
+  // the default PEM file only when a private (encrypted) drive is detected.
   return wallet;
 }
 
@@ -322,14 +318,23 @@ int cmdListDrives(const artools::wallet::WalletInstance_t &wallet, char **argv,
   }
 
   // Build the drives helper, optionally with the wallet (for private drives)
-  // and a custom gateway.
+  // and a custom gateway. list-drives always needs a wallet (it lists the
+  // drives of a wallet); fall back to the default PEM file if none was given.
+  artools::wallet::WalletInstance_t effectiveWallet;
+  const artools::wallet::WalletInstance_t *useWallet = &wallet;
+  if (!wallet) {
+    artools::crypto::PEM pem(defaultPemPath());
+    effectiveWallet = artools::wallet::create(pem);
+    useWallet = &effectiveWallet;
+  }
+
   artools::arfs::Drives drives;
   if (!gateway.empty()) {
     std::string host, port;
     parseGateway(gateway, host, port);
-    drives = artools::arfs::Drives(wallet->getPEM(), host, port);
+    drives = artools::arfs::Drives((*useWallet)->getPEM(), host, port);
   } else {
-    drives = artools::arfs::Drives(wallet->getPEM());
+    drives = artools::arfs::Drives((*useWallet)->getPEM());
   }
 
   // The password is required: private drives cannot be decrypted without it
@@ -339,7 +344,7 @@ int cmdListDrives(const artools::wallet::WalletInstance_t &wallet, char **argv,
         "--password is required (private drives need it to derive the drive "
         "key)");
 
-  auto list = drives.listDrives(wallet->getWalletAddress(), password);
+  auto list = drives.listDrives((*useWallet)->getWalletAddress(), password);
 
   if (list.empty()) {
     std::cout << "No drives found." << std::endl;
@@ -413,7 +418,11 @@ void parseCommonOptions(char **argv, int argc, int start,
  * @brief Builds a DriveReader for the wallet, optionally with a custom
  *        gateway.
  *
- * @param wallet  the wallet
+ * A null wallet is allowed: it produces a reader that can only read public
+ * drives. Private drives need a wallet (see loadDriveState, which falls back
+ * to the default PEM file when a private drive is detected).
+ *
+ * @param wallet  the wallet (may be null)
  * @param gateway the gateway value (may be empty)
  * @return        the DriveReader
  */
@@ -423,9 +432,11 @@ artools::arfs::DriveReader makeReader(
   if (!gateway.empty()) {
     std::string host, port;
     parseGateway(gateway, host, port);
-    return artools::arfs::DriveReader(wallet->getPEM(), host, port);
+    if (wallet) return artools::arfs::DriveReader(wallet->getPEM(), host, port);
+    return artools::arfs::DriveReader(host, port);
   }
-  return artools::arfs::DriveReader(wallet->getPEM());
+  if (wallet) return artools::arfs::DriveReader(wallet->getPEM());
+  return artools::arfs::DriveReader();
 }
 
 /**
@@ -448,21 +459,47 @@ std::string resolveDriveId(const artools::wallet::WalletInstance_t &wallet,
   // If it looks like a UUID, use it directly.
   if (artools::arfs::UUID::isValid(idOrName)) return idOrName;
 
-  // Otherwise treat it as a drive name and look it up.
+  // Otherwise treat it as a drive name and look it up. Resolving a name
+  // requires a wallet; fall back to the default PEM file if none was given.
+  artools::wallet::WalletInstance_t effectiveWallet;
+  const artools::wallet::WalletInstance_t *useWallet = &wallet;
+  if (!wallet) {
+    artools::crypto::PEM pem(defaultPemPath());
+    effectiveWallet = artools::wallet::create(pem);
+    useWallet = &effectiveWallet;
+  }
+
   artools::arfs::Drives drives;
   if (!gateway.empty()) {
     std::string host, port;
     parseGateway(gateway, host, port);
-    drives = artools::arfs::Drives(wallet->getPEM(), host, port);
+    drives = artools::arfs::Drives((*useWallet)->getPEM(), host, port);
   } else {
-    drives = artools::arfs::Drives(wallet->getPEM());
+    drives = artools::arfs::Drives((*useWallet)->getPEM());
   }
 
-  auto list = drives.listDrives(wallet->getWalletAddress(), password);
+  auto list = drives.listDrives((*useWallet)->getWalletAddress(), password);
   for (const auto &d : list) {
     if (d.name == idOrName) return d.driveId;
   }
   throw std::runtime_error("no drive found with name: " + idOrName);
+}
+
+/**
+ * @brief Returns a usable wallet, falling back to the default PEM file.
+ *
+ * If the given wallet is null (no --mnemonic/--jwk/--pem option was given),
+ * loads the default PEM file (~/.ar-tools/wallet.pem). Used by commands that
+ * need a wallet to decrypt a private drive's data.
+ *
+ * @param wallet the wallet (may be null)
+ * @return       the wallet, or a wallet loaded from the default PEM file
+ */
+artools::wallet::WalletInstance_t effectiveWallet(
+    const artools::wallet::WalletInstance_t &wallet) {
+  if (wallet) return artools::wallet::create(wallet->getPEM());
+  artools::crypto::PEM pem(defaultPemPath());
+  return artools::wallet::create(pem);
 }
 
 /**
@@ -502,9 +539,19 @@ artools::arfs::DriveState loadDriveState(
   auto cached = cache.load(defaultCachePath(driveId));
   if (!cached.drive.driveId.empty()) return cached;
 
-  // No cache: fetch fresh from the gateway.
+  // No cache: fetch fresh from the gateway. A public drive needs no wallet;
+  // a private (encrypted) drive needs one. If no wallet was given but the
+  // drive turns out to be private, fall back to the default PEM file.
   auto reader = makeReader(wallet, gateway);
-  return reader.readDrive(driveId, password);
+  auto state = reader.readDrive(driveId, password);
+  if (!wallet && !state.drive.cipher.empty()) {
+    // Private drive without an explicit wallet: fall back to the default PEM.
+    artools::crypto::PEM pem(defaultPemPath());
+    auto fallbackWallet = artools::wallet::create(pem);
+    auto fallbackReader = makeReader(fallbackWallet, gateway);
+    state = fallbackReader.readDrive(driveId, password);
+  }
+  return state;
 }
 
 /**
@@ -713,8 +760,10 @@ int cmdDownload(const artools::wallet::WalletInstance_t &wallet, char **argv,
   }
   const auto &file = it->second;
 
-  // Fetch the file data transaction (always from the gateway).
-  auto reader = makeReader(wallet, gateway);
+  // Fetch the file data transaction (always from the gateway). Use the
+  // effective wallet (falling back to the default PEM) so a private file can
+  // be decrypted even when no wallet option was given.
+  auto reader = makeReader(effectiveWallet(wallet), gateway);
   std::string data = reader.fetchFileData(
       driveId, fileId, file.dataTxId, file.cipher, file.cipherIv,
       state.drive.signatureType, state.drive.driveKeyDerivation, password);
@@ -806,7 +855,9 @@ int cmdSync(const artools::wallet::WalletInstance_t &wallet, char **argv,
   // Default cache path: ~/.ar-tools/cache/<drive-id>.json
   if (cachePath.empty()) cachePath = defaultCachePath(driveId);
 
-  auto reader = makeReader(wallet, gateway);
+  // Use the effective wallet (falling back to the default PEM) so a private
+  // drive can be synced even when no wallet option was given.
+  auto reader = makeReader(effectiveWallet(wallet), gateway);
   auto state = reader.readDrive(driveId, password);
 
   // Persist the updated cache.
