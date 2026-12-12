@@ -245,6 +245,12 @@ artools::wallet::WalletInstance_t loadWallet(char **argv, int argc, int start) {
       if (i + 1 >= argc)
         throw std::runtime_error("--gateway requires a value");
       ++i;
+    } else if (opt == "--owner") {
+      // Command-specific option; skip it and its value here. It is parsed by
+      // the command handler.
+      if (i + 1 >= argc)
+        throw std::runtime_error("--owner requires a value");
+      ++i;
     } else if (opt == "--out" || opt == "--cache") {
       // Command-specific option; skip it and its value here. It is parsed by
       // the command handler.
@@ -268,6 +274,39 @@ artools::wallet::WalletInstance_t loadWallet(char **argv, int argc, int start) {
 }
 
 /**
+ * @brief Returns a drive's display name.
+ *
+ * A private drive whose name could not be decrypted (no password, or a wrong
+ * one) is shown as "(encrypted)" rather than "(unnamed)", to make clear that
+ * the name exists but is encrypted. A public drive without a name is shown as
+ * "(unnamed)".
+ *
+ * @param name    the drive's name (empty if not resolvable)
+ * @param privacy the drive's privacy ("public" or "private")
+ * @return        the display name
+ */
+std::string displayDriveName(const std::string &name,
+                             const std::string &privacy) {
+  if (!name.empty()) return name;
+  if (privacy == "private") return "(encrypted)";
+  return "(unnamed)";
+}
+
+/**
+ * @brief Returns a drive's display name (Drive overload).
+ */
+std::string displayDriveName(const artools::arfs::Drive &d) {
+  return displayDriveName(d.name, d.privacy);
+}
+
+/**
+ * @brief Returns a drive's display name (DriveEntity overload).
+ */
+std::string displayDriveName(const artools::arfs::DriveEntity &d) {
+  return displayDriveName(d.name, d.privacy);
+}
+
+/**
  * @brief Lists the ArFS drives owned by the wallet.
  *
  * Parses --password and --gateway, then uses the arfs::Drives helper to list
@@ -283,6 +322,7 @@ int cmdListDrives(const artools::wallet::WalletInstance_t &wallet, char **argv,
                   int argc, int start) {
   std::string password;
   std::string gateway;
+  std::string owner;
 
   for (int i = start; i < argc; ++i) {
     std::string opt = argv[i];
@@ -300,6 +340,10 @@ int cmdListDrives(const artools::wallet::WalletInstance_t &wallet, char **argv,
       if (i + 1 >= argc)
         throw std::runtime_error("--gateway requires a value");
       gateway = argv[++i];
+    } else if (opt == "--owner") {
+      if (i + 1 >= argc)
+        throw std::runtime_error("--owner requires an address");
+      owner = argv[++i];
     } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
       // Global wallet-source options; skip them and their value here. They
       // are handled by loadWallet.
@@ -317,34 +361,42 @@ int cmdListDrives(const artools::wallet::WalletInstance_t &wallet, char **argv,
     }
   }
 
-  // Build the drives helper, optionally with the wallet (for private drives)
-  // and a custom gateway. list-drives always needs a wallet (it lists the
-  // drives of a wallet); fall back to the default PEM file if none was given.
+  // Determine the owner address. An explicit --owner is used directly (no
+  // wallet needed, for public drives). Otherwise use the wallet's address,
+  // falling back to the default PEM file if none was given.
+  std::string address = owner;
   artools::wallet::WalletInstance_t effectiveWallet;
   const artools::wallet::WalletInstance_t *useWallet = &wallet;
-  if (!wallet) {
-    artools::crypto::PEM pem(defaultPemPath());
-    effectiveWallet = artools::wallet::create(pem);
-    useWallet = &effectiveWallet;
+  if (address.empty()) {
+    if (!wallet) {
+      artools::crypto::PEM pem(defaultPemPath());
+      effectiveWallet = artools::wallet::create(pem);
+      useWallet = &effectiveWallet;
+    }
+    address = (*useWallet)->getWalletAddress();
   }
 
+  // Build the drives helper. With an explicit --owner, no wallet is needed
+  // (public drives only). Otherwise use the wallet for private drives.
   artools::arfs::Drives drives;
   if (!gateway.empty()) {
     std::string host, port;
     parseGateway(gateway, host, port);
-    drives = artools::arfs::Drives((*useWallet)->getPEM(), host, port);
+    if (wallet)
+      drives = artools::arfs::Drives(wallet->getPEM(), host, port);
+    else
+      drives = artools::arfs::Drives(host, port);
   } else {
-    drives = artools::arfs::Drives((*useWallet)->getPEM());
+    if (wallet)
+      drives = artools::arfs::Drives(wallet->getPEM());
+    else
+      drives = artools::arfs::Drives();
   }
 
-  // The password is required: private drives cannot be decrypted without it
-  // (the drive key is derived from the wallet signature and the password).
-  if (password.empty())
-    throw std::runtime_error(
-        "--password is required (private drives need it to derive the drive "
-        "key)");
-
-  auto list = drives.listDrives((*useWallet)->getWalletAddress(), password);
+  // List the drives. Public drives are always listed; private drives are
+  // decrypted (and named) only when a password is given. Without a password,
+  // private drives appear as "(encrypted)".
+  auto list = drives.listDrives(address, password);
 
   if (list.empty()) {
     std::cout << "No drives found." << std::endl;
@@ -352,8 +404,7 @@ int cmdListDrives(const artools::wallet::WalletInstance_t &wallet, char **argv,
   }
 
   for (const auto &d : list) {
-    std::cout << "Drive: " << (d.name.empty() ? "(unnamed)" : d.name)
-              << std::endl;
+    std::cout << "Drive: " << displayDriveName(d) << std::endl;
     std::cout << "  id:      " << d.driveId << std::endl;
     std::cout << "  privacy: " << d.privacy << std::endl;
     std::cout << "  tx:      " << d.txId << std::endl;
@@ -376,7 +427,8 @@ int cmdListDrives(const artools::wallet::WalletInstance_t &wallet, char **argv,
  * @throws std::runtime_error on an unknown option
  */
 void parseCommonOptions(char **argv, int argc, int start,
-                        std::string &password, std::string &gateway) {
+                        std::string &password, std::string &gateway,
+                        std::string &owner) {
   for (int i = start; i < argc; ++i) {
     std::string opt = argv[i];
     if (opt == "--password") {
@@ -390,6 +442,10 @@ void parseCommonOptions(char **argv, int argc, int start,
       if (i + 1 >= argc)
         throw std::runtime_error("--gateway requires a value");
       gateway = argv[++i];
+    } else if (opt == "--owner") {
+      if (i + 1 >= argc)
+        throw std::runtime_error("--owner requires an address");
+      owner = argv[++i];
     } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
       if (opt == "--mnemonic") {
         if (i + 1 < argc && argv[i + 1][0] != '-')
@@ -449,36 +505,50 @@ artools::arfs::DriveReader makeReader(
  * @param gateway  the gateway value (may be empty)
  * @param password the drive password (for private drives)
  * @param idOrName the drive UUID or name
+ * @param owner    an explicit owner address (for resolving public drive names
+ *                 without a wallet; may be empty)
  * @return         the drive UUID
  * @throws std::runtime_error if the name cannot be resolved
  */
 std::string resolveDriveId(const artools::wallet::WalletInstance_t &wallet,
                            const std::string &gateway,
                            const std::string &password,
-                           const std::string &idOrName) {
+                           const std::string &idOrName,
+                           const std::string &owner = "") {
   // If it looks like a UUID, use it directly.
   if (artools::arfs::UUID::isValid(idOrName)) return idOrName;
 
   // Otherwise treat it as a drive name and look it up. Resolving a name
-  // requires a wallet; fall back to the default PEM file if none was given.
+  // needs an owner address. Prefer an explicit --owner; otherwise use the
+  // wallet's address (falling back to the default PEM file if none was given).
+  std::string address = owner;
   artools::wallet::WalletInstance_t effectiveWallet;
   const artools::wallet::WalletInstance_t *useWallet = &wallet;
-  if (!wallet) {
-    artools::crypto::PEM pem(defaultPemPath());
-    effectiveWallet = artools::wallet::create(pem);
-    useWallet = &effectiveWallet;
+  if (address.empty()) {
+    if (!wallet) {
+      artools::crypto::PEM pem(defaultPemPath());
+      effectiveWallet = artools::wallet::create(pem);
+      useWallet = &effectiveWallet;
+    }
+    address = (*useWallet)->getWalletAddress();
   }
 
   artools::arfs::Drives drives;
   if (!gateway.empty()) {
     std::string host, port;
     parseGateway(gateway, host, port);
-    drives = artools::arfs::Drives((*useWallet)->getPEM(), host, port);
+    if (wallet)
+      drives = artools::arfs::Drives(wallet->getPEM(), host, port);
+    else
+      drives = artools::arfs::Drives(host, port);
   } else {
-    drives = artools::arfs::Drives((*useWallet)->getPEM());
+    if (wallet)
+      drives = artools::arfs::Drives(wallet->getPEM());
+    else
+      drives = artools::arfs::Drives();
   }
 
-  auto list = drives.listDrives((*useWallet)->getWalletAddress(), password);
+  auto list = drives.listDrives(address, password);
   for (const auto &d : list) {
     if (d.name == idOrName) return d.driveId;
   }
@@ -570,17 +640,17 @@ int cmdDriveInfo(const artools::wallet::WalletInstance_t &wallet, char **argv,
     throw std::runtime_error("drive-info requires a <drive-id> or <drive-name>");
   std::string idOrName = argv[start++];
 
-  std::string password, gateway;
-  parseCommonOptions(argv, argc, start, password, gateway);
+  std::string password, gateway, owner;
+  parseCommonOptions(argv, argc, start, password, gateway, owner);
 
   // Resolve the drive id (accepts a UUID or a drive name).
-  std::string driveId = resolveDriveId(wallet, gateway, password, idOrName);
+  std::string driveId = resolveDriveId(wallet, gateway, password, idOrName,
+                                       owner);
 
   auto state = loadDriveState(wallet, gateway, driveId, password);
 
   const auto &d = state.drive;
-  std::cout << "Drive: " << (d.name.empty() ? "(unnamed)" : d.name)
-            << std::endl;
+  std::cout << "Drive: " << displayDriveName(d) << std::endl;
   std::cout << "  id:                " << d.driveId << std::endl;
   std::cout << "  privacy:           " << d.privacy << std::endl;
   std::cout << "  rootFolderId:      " << d.rootFolderId << std::endl;
@@ -649,11 +719,12 @@ int cmdListFiles(const artools::wallet::WalletInstance_t &wallet, char **argv,
     throw std::runtime_error("list-files requires a <drive-id> or <drive-name>");
   std::string idOrName = argv[start++];
 
-  std::string password, gateway;
-  parseCommonOptions(argv, argc, start, password, gateway);
+  std::string password, gateway, owner;
+  parseCommonOptions(argv, argc, start, password, gateway, owner);
 
   // Resolve the drive id (accepts a UUID or a drive name).
-  std::string driveId = resolveDriveId(wallet, gateway, password, idOrName);
+  std::string driveId = resolveDriveId(wallet, gateway, password, idOrName,
+                                       owner);
 
   auto state = loadDriveState(wallet, gateway, driveId, password);
 
@@ -695,7 +766,8 @@ int cmdDownload(const artools::wallet::WalletInstance_t &wallet, char **argv,
     } else if (opt == "--stdout") {
       toStdout = true;
     } else if (opt == "--password" || opt == "--gateway" ||
-               opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
+               opt == "--owner" || opt == "--mnemonic" || opt == "--jwk" ||
+               opt == "--pem") {
       // Handled below via parseCommonOptions; skip the value.
       if (opt == "--mnemonic" || opt == "--password") {
         if (i + 1 < argc && argv[i + 1][0] != '-')
@@ -712,14 +784,15 @@ int cmdDownload(const artools::wallet::WalletInstance_t &wallet, char **argv,
   if (toStdout && !outPath.empty())
     throw std::runtime_error("--stdout and --out are mutually exclusive");
 
-  // Re-parse password/gateway from the original option range.
-  std::string pw, gw;
-  parseCommonOptions(argv, argc, start, pw, gw);
+  // Re-parse password/gateway/owner from the original option range.
+  std::string pw, gw, owner;
+  parseCommonOptions(argv, argc, start, pw, gw, owner);
   password = pw;
   gateway = gw;
 
   // Resolve the drive id (accepts a UUID or a drive name).
-  std::string driveId = resolveDriveId(wallet, gateway, password, idOrName);
+  std::string driveId = resolveDriveId(wallet, gateway, password, idOrName,
+                                       owner);
 
   auto state = loadDriveState(wallet, gateway, driveId, password);
 
@@ -830,7 +903,8 @@ int cmdSync(const artools::wallet::WalletInstance_t &wallet, char **argv,
         throw std::runtime_error("--cache requires a path");
       cachePath = argv[++i];
     } else if (opt == "--password" || opt == "--gateway" ||
-               opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
+               opt == "--owner" || opt == "--mnemonic" || opt == "--jwk" ||
+               opt == "--pem") {
       // Skip the option's value (if present). --password may be given without
       // a value (interactive prompt).
       if (opt == "--mnemonic" || opt == "--password") {
@@ -846,13 +920,14 @@ int cmdSync(const artools::wallet::WalletInstance_t &wallet, char **argv,
     }
   }
 
-  std::string pw, gw;
-  parseCommonOptions(argv, argc, start, pw, gw);
+  std::string pw, gw, owner;
+  parseCommonOptions(argv, argc, start, pw, gw, owner);
   password = pw;
   gateway = gw;
 
   // Resolve the drive id (accepts a UUID or a drive name).
-  std::string driveId = resolveDriveId(wallet, gateway, password, idOrName);
+  std::string driveId = resolveDriveId(wallet, gateway, password, idOrName,
+                                       owner);
 
   // Default cache path: ~/.ar-tools/cache/<drive-id>.json
   if (cachePath.empty()) cachePath = defaultCachePath(driveId);

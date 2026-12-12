@@ -101,6 +101,8 @@ ar-tools/
 | **OpenSSL (libssl-dev)** | Cryptography (RSA, SHA-256, HMAC, TLS) | `find_package(OpenSSL REQUIRED)` |
 | **GoogleTest (libgtest-dev)** | Unit tests | `find_package(GTest REQUIRED)` |
 | **RapidJSON (rapidjson-dev)** | JSON parsing for JWK | header-only; system package preferred, otherwise FetchContent (v1.1.0) |
+| **libargon2 (libargon2-dev)** | Argon2id password stretching (ArFS v0.16) | found via pkg-config or `find_library` |
+| **FUSE3 (libfuse3-dev)** | FUSE filesystem for `ar-fuse` (optional) | only built when FUSE3 is available |
 
 ## Building
 
@@ -385,11 +387,15 @@ Each command provides command-specific help: `ar-drive <command> --help`.
 | `--jwk <path>` | Loads the wallet from a JWK file |
 | `--pem <path>` | Loads the wallet from a PEM file (overrides the default) |
 | `--gateway <host[:port]>` | Custom Arweave gateway (default: `turbo-gateway.com:443`) |
+| `--owner <address>` | An explicit owner address for resolving public drive names without a wallet |
 
 A **public** drive needs no wallet at all, so you can read it without any
 wallet option. A **private** (encrypted) drive needs the owning wallet; if no
 wallet option is given, `ar-drive` falls back to the default wallet at
 `~/.ar-tools/wallet.pem`.
+
+To resolve a **public** drive by name without a wallet, pass the owner's
+address with `--owner`:
 
 ### Examples
 
@@ -402,6 +408,16 @@ ar-drive list-drives --password "drive-password"
 
 # List drives of a wallet from a JWK file
 ar-drive list-drives --jwk wallet.json
+
+# List drives without a password (public drives are named, private are "(encrypted)")
+ar-drive list-drives --mnemonic "your mnemonic phrase"
+
+# List the drives of an address without a wallet (public drives only)
+ar-drive list-drives --owner fOVzBRTBnyt4VrUUYadBH8yras_-jhgpmNgg-5b3vEw
+
+# Resolve a public drive by name using its owner's address (no wallet needed)
+ar-drive list-files "Nested Manifest Test" \
+    --owner fOVzBRTBnyt4VrUUYadBH8yras_-jhgpmNgg-5b3vEw
 
 # Show a public drive's metadata (no wallet needed)
 ar-drive drive-info 37d46929-9f13-4eaf-9037-c64ed2b63388
@@ -463,7 +479,9 @@ which speeds them up considerably. Run `sync` again to refresh the cache with
 the latest on-chain state.
 
 Private drives are decrypted when a password is given; without it their names
-are shown as `(unnamed)` and private file data cannot be downloaded.
+are shown as `(encrypted)` (the name exists but is encrypted) and private file
+data cannot be downloaded. Public drives are always listed with their names,
+even without a password.
 
 With `--stdout`, the file's raw data is written to standard output so it can
 be piped or redirected. The status message is written to standard error, so
