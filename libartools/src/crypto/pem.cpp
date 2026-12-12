@@ -642,6 +642,50 @@ bool PEM::signRawNoHash(const BinaryContainer_t &msg, std::string &sig) const {
   return true;
 }
 
+bool PEM::signDataItem(const BinaryContainer_t &digest,
+                       std::string &sig) const {
+  // ANS-104 DataItems are signed over their deepHash (48 bytes) with RSA-PSS
+  // using a 478-byte salt, matching the reference implementation (arbundles).
+  // The deepHash is hashed with SHA-256 first (as arbundles' crypto.sign
+  // does), then the 32-byte digest is signed.
+  auto md = artools::crypto::SHA256(digest.data(), digest.size()).getHash();
+
+  auto ctx = PrivateKeyContext_t(EVP_PKEY_CTX_new(_pkey.get(), nullptr),
+                                 EVP_PKEY_CTX_free);
+  if (EVP_PKEY_sign_init(ctx.get()) <= 0)
+    throw std::runtime_error(std::string("EVP_PKEY_sign_init: ") +
+                             ERR_error_string(ERR_get_error(), nullptr));
+  if (EVP_PKEY_CTX_set_rsa_padding(ctx.get(), RSA_PKCS1_PSS_PADDING) <= 0)
+    throw std::runtime_error(std::string("EVP_PKEY_CTX_set_rsa_padding: ") +
+                             ERR_error_string(ERR_get_error(), nullptr));
+  if (EVP_PKEY_CTX_set_signature_md(ctx.get(), EVP_sha256()) <= 0)
+    throw std::runtime_error(
+        std::string("EVP_PKEY_CTX_set_signature_md: ") +
+        ERR_error_string(ERR_get_error(), nullptr));
+  // ANS-104 uses a 478-byte PSS salt (arbundles reference implementation).
+  if (EVP_PKEY_CTX_set_rsa_pss_saltlen(ctx.get(), 478) <= 0)
+    throw std::runtime_error(
+        std::string("EVP_PKEY_CTX_set_rsa_pss_saltlen: ") +
+        ERR_error_string(ERR_get_error(), nullptr));
+
+  size_t outlen = 0;
+  if (EVP_PKEY_sign(ctx.get(), nullptr, &outlen, md.data(), md.size()) <= 0)
+    throw std::runtime_error(std::string("EVP_PKEY_sign: ") +
+                             ERR_error_string(ERR_get_error(), nullptr));
+
+  BinaryContainer_t _sig;
+  _sig.resize(outlen);
+
+  if (EVP_PKEY_sign(ctx.get(), _sig.data(), &outlen, md.data(), md.size()) <=
+      0)
+    throw std::runtime_error(std::string("EVP_PKEY_sign: ") +
+                             ERR_error_string(ERR_get_error(), nullptr));
+
+  BASE64url::encode(BASE64url::CodingDataType(_sig.begin(), _sig.end()), sig);
+
+  return true;
+}
+
 /**
  * @brief Verifies an RSA-PSS signature over a message.
  *

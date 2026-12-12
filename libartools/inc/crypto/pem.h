@@ -107,6 +107,21 @@ public:
    */
   bool signRawNoHash(const BinaryContainer_t &msg, std::string &sig) const;
 
+  /**
+   * @brief Signs an ANS-104 DataItem digest with RSA-PSS and a 478-byte salt.
+   *
+   * ANS-104 DataItems are signed over their deepHash (48 bytes) with RSA-PSS
+   * using a 478-byte salt, matching the reference implementation (arbundles).
+   * This differs from Arweave transactions (32-byte salt) and the ArFS drive
+   * key derivation (0-byte salt).
+   *
+   * @param digest the 48-byte deepHash digest to sign
+   * @param sig    output parameter receiving the base64url-encoded signature
+   * @return       true on success
+   * @throws std::runtime_error on any OpenSSL signing failure
+   */
+  bool signDataItem(const BinaryContainer_t &digest, std::string &sig) const;
+
 private:
   void generateKeyPair();
   void buildKeyFromRSAKey(const RSAKey_t &rsaKey);

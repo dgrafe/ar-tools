@@ -37,7 +37,7 @@ namespace {
 // The ArDrive test wallet (public, protects nothing). Known-answer vectors
 // for the drive key were computed with it in ardrive-web's
 // test/core/crypto/drive_key_derivation_test.dart.
-constexpr const char *kTestWalletName = "ardrive-test-wallet.json";
+constexpr const char *kTestWalletName = "arweave-keyfile.json";
 
 // The drive id used by the known-answer vectors.
 constexpr const char *kVectorDriveId = "6939b9e0-cc98-42cb-bae0-5888eca78885";

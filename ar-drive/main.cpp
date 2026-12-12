@@ -27,6 +27,7 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include <arfs/ArfsWriter.h>
 #include <arfs/DriveReader.h>
 #include <arfs/DriveStateCache.h>
 #include <arfs/Drives.h>
@@ -67,6 +68,7 @@ void printUsage(const char *prog) {
             << "  list-files      list the files and folders of a drive\n"
             << "  download        download a file's data\n"
             << "  sync            sync a drive's state to a local cache\n"
+            << "  create-drive    create a new drive (public or private)\n"
             << "  help            show this help\n"
             << "  version         show the version\n\n"
             << "Global options (select the wallet source):\n"
@@ -260,6 +262,9 @@ artools::wallet::WalletInstance_t loadWallet(char **argv, int argc, int start) {
     } else if (opt == "--stdout") {
       // Command-specific option (download); no value. Parsed by the command
       // handler.
+    } else if (opt == "--private") {
+      // Command-specific option (create-drive); no value. Parsed by the
+      // command handler.
     } else if (!opt.empty() && opt[0] == '-') {
       // Unknown option: report it.
       throw std::runtime_error("unknown global option '" + opt + "'");
@@ -953,6 +958,71 @@ int cmdSync(const artools::wallet::WalletInstance_t &wallet, char **argv,
   return 0;
 }
 
+/**
+ * @brief Creates a new ArFS drive (Drive + Root Folder) and uploads it to
+ *        Turbo.
+ *
+ * @param wallet the wallet
+ * @param argv   the argument vector
+ * @param argc   the number of arguments
+ * @param start  index of the first option
+ * @return       0 on success, non-zero on failure
+ */
+int cmdCreateDrive(const artools::wallet::WalletInstance_t &wallet, char **argv,
+                   int argc, int start) {
+  if (start >= argc)
+    throw std::runtime_error("create-drive requires a <name>");
+  std::string name = argv[start++];
+
+  std::string password, gateway;
+  bool isPrivate = false;
+  for (int i = start; i < argc; ++i) {
+    std::string opt = argv[i];
+    if (opt == "--private") {
+      isPrivate = true;
+    } else if (opt == "--password") {
+      if (i + 1 < argc && argv[i + 1][0] != '-') {
+        password = argv[++i];
+      } else {
+        std::cout << "Enter drive password: " << std::flush;
+        password = readSecretLine();
+      }
+    } else if (opt == "--gateway") {
+      if (i + 1 >= argc)
+        throw std::runtime_error("--gateway requires a value");
+      gateway = argv[++i];
+    } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
+      if (opt == "--mnemonic") {
+        if (i + 1 < argc && argv[i + 1][0] != '-') ++i;
+      } else {
+        if (i + 1 >= argc)
+          throw std::runtime_error(opt + " requires a file path");
+        ++i;
+      }
+    } else {
+      throw std::runtime_error("unknown option '" + opt + "'");
+    }
+  }
+
+  // create-drive always needs a wallet (to sign the DataItems).
+  auto effective = effectiveWallet(wallet);
+
+  // Build the writer against the gateway (or the default Turbo endpoint).
+  artools::arfs::ArfsWriter writer;
+  if (!gateway.empty()) {
+    std::string host, port;
+    parseGateway(gateway, host, port);
+    writer = artools::arfs::ArfsWriter(host, port);
+  }
+
+  std::string driveId =
+      writer.createDrive(effective->getPEM(), name, isPrivate, password);
+
+  std::cout << "Created drive '" << name << "' (" << driveId << ")"
+            << (isPrivate ? " [private]" : " [public]") << std::endl;
+  return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -996,6 +1066,8 @@ int main(int argc, char **argv) {
       return cmdDownload(wallet, argv, argc, 2);
     if (command == "sync")
       return cmdSync(wallet, argv, argc, 2);
+    if (command == "create-drive")
+      return cmdCreateDrive(wallet, argv, argc, 2);
 
     std::cerr << "Error: unknown command '" << command << "'\n";
     printUsage(argv[0]);

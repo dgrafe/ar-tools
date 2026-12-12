@@ -93,6 +93,9 @@ set(ARTOOLS_SOURCES
     libartools/src/crypto/deep_hash.cpp
     libartools/src/transport/TLSClient.cpp
     libartools/src/arfs/ANS104.cpp
+    libartools/src/arfs/DataItem.cpp
+    libartools/src/arfs/TurboUpload.cpp
+    libartools/src/arfs/ArfsWriter.cpp
     libartools/src/arfs/Drives.cpp
     libartools/src/arfs/DriveKey.cpp
     libartools/src/arfs/UUID.cpp

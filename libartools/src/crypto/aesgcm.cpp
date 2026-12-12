@@ -56,13 +56,13 @@ AESGCM::BinaryContainer_t AESGCM::encrypt(
       break;
     int finalLen = 0;
     if (EVP_EncryptFinal_ex(ctx, out.data() + outLen, &finalLen) != 1) break;
-    out.resize(outLen + finalLen);
 
-    // Append the authentication tag.
+    // Append the authentication tag. The buffer must be large enough to hold
+    // the tag before writing it (resize to the full ciphertext+tag length).
+    out.resize(outLen + finalLen + kTagLength);
     if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, kTagLength,
                             out.data() + outLen + finalLen) != 1)
       break;
-    out.resize(outLen + finalLen + kTagLength);
     ok = true;
   } while (false);
 

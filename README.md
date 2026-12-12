@@ -20,6 +20,11 @@ js-human-crypto-keys).
   mutually convertible.
 - **Network access**: TLS client for requests to Arweave gateways (balance
   queries, transaction anchors, transaction prices, token transfers).
+- **ArFS read path**: list drives, inspect drive metadata, list files and
+  folders, download and decrypt file data, and sync a drive's state to a local
+  cache.
+- **ArFS write path**: create public and private drives and upload their
+  metadata to the ArDrive Turbo service as ANS-104 DataItems.
 
 ## Project Structure
 
@@ -49,6 +54,8 @@ ar-tools/
 │   │   │   └── sha384.h        # SHA-384 hashing
 │   │   ├── arfs/
 │   │   │   ├── ANS104.h        # ANS-104 DataItem format (Avro tags, signature data)
+│   │   │   ├── ArfsWriter.h    # ArFS write path (create drives, upload to Turbo)
+│   │   │   ├── DataItem.h      # ANS-104 DataItem creation, signing, serialization
 │   │   │   ├── DriveKey.h      # ArFS drive key derivation (HKDF + argon2id-v1)
 │   │   │   ├── DriveKeyVersions.h # ArFS v0.17 drive key versions (key ring)
 │   │   │   ├── DriveReader.h   # ArFS drive reading/sync + file data decryption
@@ -59,6 +66,7 @@ ar-tools/
 │   │   │   ├── Revisions.h     # ArFS entity revisions
 │   │   │   ├── Snapshot.h      # ArFS snapshot parsing + in-memory cache
 │   │   │   ├── Tags.h          # ArFS tag name constants
+│   │   │   ├── TurboUpload.h   # ANS-104 DataItem upload to Turbo
 │   │   │   └── UUID.h          # UUID v4 generation/validation
 │   │   ├── protocol/
 │   │   │   ├── GetBalance.h      # Balance query via the Arweave gateway
@@ -89,6 +97,7 @@ ar-tools/
     ├── ArfsCrypto_tests.cpp        # ArFS AES-CTR + argon2id-v1
     ├── ArfsDriveKey_tests.cpp      # ArFS drive key derivation (known-answer)
     ├── ArfsDriveStateCache_tests.cpp # Drive state cache serialization
+    ├── ArfsDataItem_tests.cpp      # ANS-104 DataItem creation, signing, format
     └── main.cpp
 ```
 
@@ -348,10 +357,11 @@ derivation](#arfs-drive-key-derivation) below).
 
 ## User Documentation: `ar-drive`
 
-`ar-drive` is a command-line utility for reading ArFS drives: listing the
-drives owned by a wallet, inspecting a drive's metadata, listing its files and
-folders, downloading file data, and syncing a drive's state to a local cache.
-It shares the wallet-loading options with `ar-wallet`.
+`ar-drive` is a command-line utility for reading and writing ArFS drives:
+listing the drives owned by a wallet, inspecting a drive's metadata, listing
+its files and folders, downloading file data, syncing a drive's state to a
+local cache, and creating new drives. It shares the wallet-loading options
+with `ar-wallet`.
 
 ### Invocation
 
@@ -368,6 +378,7 @@ ar-drive <command> [global options]
 | `list-files <drive-id\|drive-name> [--password <pw>]` | Lists the files and folders of a drive |
 | `download <drive-id\|drive-name> <file-id\|file-name> [--password <pw>] [--out <path>\|--stdout]` | Downloads a file's data |
 | `sync <drive-id\|drive-name> [--password <pw>] [--cache <path>]` | Syncs a drive's state to a local cache |
+| `create-drive <name> [--private] [--password <pw>]` | Creates a new drive (public or private) |
 | `help` | Shows the help |
 | `version` | Shows the version |
 
@@ -471,6 +482,13 @@ ar-drive sync 0a8f3584-66d6-4f12-be10-95356efd0356 --password "pw"
 # Sync a drive's state to a custom cache path
 ar-drive sync 0a8f3584-66d6-4f12-be10-95356efd0356 --password "pw" \
     --cache /tmp/drive-cache.json
+
+# Create a new public drive
+ar-drive create-drive "My New Drive" --mnemonic "your mnemonic phrase"
+
+# Create a new private (encrypted) drive
+ar-drive create-drive "My Private Drive" --private \
+    --password "drive-password" --mnemonic "your mnemonic phrase"
 ```
 
 After a `sync`, subsequent `drive-info`, `list-files` and `download` calls for
@@ -517,6 +535,38 @@ ar-drive download 0a8f3584-66d6-4f12-be10-95356efd0356 \
 ar-drive download 0a8f3584-66d6-4f12-be10-95356efd0356 \
     lorem.txt --password "pw"
 ```
+
+### Creating drives (`create-drive`)
+
+The `create-drive` command creates a new ArFS drive. It builds the Drive and
+Root Folder metadata, wraps each in an ANS-104 DataItem and uploads both to
+the ArDrive Turbo upload service (`upload.ardrive.io`). A **public** drive
+stores its metadata in plaintext; a **private** drive encrypts it with
+**AES-256-GCM** under a drive key derived from the wallet and the drive
+password (see [ArFS drive key derivation](#arfs-drive-key-derivation)).
+
+```
+ar-drive create-drive <name> [--private] [--password <pw>]
+```
+
+| Option | Description |
+|---|---|
+| `<name>` | The drive name (also used as the root folder name) |
+| `--private` | Create a private (encrypted) drive |
+| `--password <pw>` | The drive password (required for private drives) |
+
+`create-drive` always needs a wallet (to sign the DataItems), so a wallet
+source (`--mnemonic`/`--jwk`/`--pem`) or the default PEM file is required. On
+success it prints the new `Drive-Id`:
+
+```
+Created drive 'My New Drive' (caf94dfb-a2d6-494c-9c9a-4ac09b83eae5) [public]
+Created drive 'My Private Drive' (5fe3137e-1a88-48f9-86ba-d201e52d3f26) [private]
+```
+
+> **Note**: `create-drive` makes live network requests and uploads real
+> transactions to Turbo. Small uploads (≤ 105 KiB) are free under Turbo's
+> free-tier allowance; larger ones consume Turbo credits.
 
 ### Reading ArFS drives (`arfs::DriveReader`)
 
@@ -581,6 +631,36 @@ The generic primitives are exposed as reusable classes:
 - `crypto::AESGCM` — AES-256-GCM authenticated decryption.
 - `crypto::Argon2idV1` — Argon2id password stretching (ArFS v0.16).
 - `arfs::DriveKeyVersions` — ArFS v0.17 drive key versions (key ring).
+
+### Writing ArFS entities (`arfs::ArfsWriter`)
+
+The `arfs::ArfsWriter` class writes ArFS entities (drives, folders, files) to
+Arweave via the ArDrive Turbo upload service. It builds the ArFS metadata
+JSON, encrypts it for private drives, wraps it in an ANS-104 DataItem and
+uploads it to Turbo.
+
+```cpp
+artools::crypto::PEM wallet("wallet.pem");
+artools::arfs::ArfsWriter writer;
+
+// Create a public drive.
+std::string driveId = writer.createDrive(wallet, "My Drive", false, "");
+
+// Create a private (encrypted) drive.
+std::string privateDriveId =
+    writer.createDrive(wallet, "My Private Drive", true, "drive-password");
+```
+
+The write path builds on two lower-level classes:
+
+- `arfs::DataItem` — creates, signs and serializes an ANS-104 DataItem. The
+  binary format matches arbundles exactly: a 2-byte little-endian signature
+  type, the RSA-PSS signature (478-byte salt), the owner (RSA modulus), the
+  optional target/anchor, the Avro-encoded tags (with little-endian tag
+  counts), and the data. The signature is over the deepHash of the signature
+  data; the DataItem id is the SHA-256 of the signature.
+- `arfs::TurboUpload` — uploads a signed DataItem to a Turbo upload service
+  (`POST /v1/tx` on `upload.ardrive.io` by default).
 
 ## User Documentation: `ar-fuse`
 
