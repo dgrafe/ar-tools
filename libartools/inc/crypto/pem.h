@@ -89,6 +89,21 @@ public:
    */
   bool signRaw(const BinaryContainer_t &msg, std::string &sig) const;
 
+  /**
+   * @brief Signs a message with RSA-PSS and SHA-256, without hashing first.
+   *
+   * The message is passed directly to EVP_PKEY_sign, which computes the
+   * SHA-256 digest internally. This matches arweave-js's `sign`, which passes
+   * the data directly to WebCrypto's RSA-PSS. Some ArFS clients (e.g. ArDrive
+   * Web) derive the drive key this way, while others hash the message first.
+   *
+   * @param msg the message bytes to sign
+   * @param sig output parameter receiving the base64url-encoded signature
+   * @return    true on success
+   * @throws std::runtime_error on any OpenSSL signing failure
+   */
+  bool signRawNoHash(const BinaryContainer_t &msg, std::string &sig) const;
+
 private:
   void generateKeyPair();
   void buildKeyFromRSAKey(const RSAKey_t &rsaKey);

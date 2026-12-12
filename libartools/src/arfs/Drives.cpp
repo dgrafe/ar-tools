@@ -16,6 +16,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 #include "arfs/ANS104.h"
+#include "arfs/DriveKey.h"
 #include "arfs/Drives.h"
 
 #include <algorithm>
@@ -76,7 +77,45 @@ artools::crypto::PEM::BinaryContainer_t uuidToBytes(const std::string &uuid) {
 //   {"body":"Redirecting to canonical transaction subdomain: //<host>/<txid>",
 //    "location":"//<host>/<txid>","status":302}
 // The "location" field carries the target.
+//
+// Other gateways (e.g. turbo-gateway.com) send a standard HTTP Location
+// header. This helper checks the header first, then falls back to the JSON
+// body.
 std::string extractLocation(const Drives::BinaryContainer_t &response) {
+  // 1. Look for an HTTP "Location:" header in the response headers.
+  std::string raw(response.begin(), response.end());
+  auto headerEnd = raw.find("\r\n\r\n");
+  std::string headers = headerEnd == std::string::npos ? raw
+                                                       : raw.substr(0, headerEnd);
+  std::size_t pos = 0;
+  while (pos < headers.size()) {
+    auto lineEnd = headers.find("\r\n", pos);
+    if (lineEnd == std::string::npos) lineEnd = headers.size();
+    std::string line = headers.substr(pos, lineEnd - pos);
+    // Case-insensitive "Location:" prefix.
+    if (line.size() > 9 &&
+        (line[0] == 'L' || line[0] == 'l') &&
+        (line[1] == 'o' || line[1] == 'O') &&
+        (line[2] == 'c' || line[2] == 'C') &&
+        (line[3] == 'a' || line[3] == 'A') &&
+        (line[4] == 't' || line[4] == 'T') &&
+        (line[5] == 'i' || line[5] == 'I') &&
+        (line[6] == 'o' || line[6] == 'O') &&
+        (line[7] == 'n' || line[7] == 'N') &&
+        line[8] == ':') {
+      std::string value = line.substr(9);
+      // Trim leading whitespace.
+      auto first = value.find_first_not_of(" \t");
+      if (first != std::string::npos) value = value.substr(first);
+      // Trim trailing whitespace / CR.
+      auto last = value.find_last_not_of(" \t\r");
+      if (last != std::string::npos) value = value.substr(0, last + 1);
+      if (!value.empty()) return value;
+    }
+    pos = lineEnd + 2;
+  }
+
+  // 2. Fall back to the JSON body format used by arweave.net.
   std::string payload =
       artools::transport::TLSClient::extractPayload(response);
   rapidjson::Document doc;
@@ -156,6 +195,7 @@ std::vector<Drive> Drives::parseDrives(const std::string &payload) {
       d.cipherIv = findTag(node["tags"], "Cipher-IV");
       d.signatureType = findTag(node["tags"], "Signature-Type");
       d.driveAuthMode = findTag(node["tags"], "Drive-Auth-Mode");
+      d.driveKeyDerivation = findTag(node["tags"], "Drive-Key-Derivation");
     }
 
     if (!d.txId.empty())
@@ -283,19 +323,30 @@ std::vector<Drive> Drives::listDrives(const std::string &address,
           // Redirect: follow the Location header.
           std::string loc = extractLocation(response);
           if (loc.empty()) break;
-          // Location is like "//<subdomain>.arweave.net/<txid>".
-          auto slash = loc.find("//");
-          if (slash != std::string::npos) {
-            auto pathStart = loc.find('/', slash + 2);
-            if (pathStart != std::string::npos) {
-              // Switch to the redirect host (canonical subdomain).
-              host = loc.substr(slash + 2, pathStart - slash - 2);
-              path = loc.substr(pathStart);
+          // The location may be a full URL ("https://host/path"), a
+          // protocol-relative URL ("//host/path"), or a path ("/path").
+          std::string scheme;
+          std::string rest = loc;
+          auto schemeEnd = loc.find("://");
+          if (schemeEnd != std::string::npos) {
+            scheme = loc.substr(0, schemeEnd);
+            rest = loc.substr(schemeEnd + 3);
+          } else if (loc.rfind("//", 0) == 0) {
+            rest = loc.substr(2);
+          }
+          if (!rest.empty() && rest[0] != '/') {
+            // rest is "host/path".
+            auto pathStart = rest.find('/');
+            if (pathStart == std::string::npos) {
+              // Only a host, no path: keep the current path.
+              host = rest;
             } else {
-              break;
+              host = rest.substr(0, pathStart);
+              path = rest.substr(pathStart);
             }
           } else {
-            path = loc;
+            // rest is a path (or empty): keep the current host.
+            if (!rest.empty()) path = rest;
           }
           continue;
         }
@@ -308,7 +359,8 @@ std::vector<Drive> Drives::listDrives(const std::string &address,
       // The gateway returns the transaction data as JSON with a base64url
       // "data" field when the Accept: application/json header is sent. For
       // private drives the encrypted metadata is in that field; extract and
-      // base64url-decode it before decrypting.
+      // base64url-decode it before decrypting. Other gateways (e.g.
+      // turbo-gateway.com) return the raw binary data directly.
       if (d.privacy == "private") {
         rapidjson::Document dataDoc;
         if (!dataDoc.Parse(meta.c_str()).HasParseError() &&
@@ -319,70 +371,36 @@ std::vector<Drive> Drives::listDrives(const std::string &address,
                                              dataBytes);
           meta.assign(dataBytes.begin(), dataBytes.end());
         }
+        // Otherwise meta already holds the raw binary data.
       }
 
       // Private drives store their metadata AES-256-GCM encrypted. Decrypt it
       // when a wallet and password are available.
       if (d.privacy == "private" && _hasWallet && !password.empty() &&
           !d.cipherIv.empty()) {
-        // 1. Build the signing key: "drive" || driveIdBytes (the UUID parsed
-        //    into its 16 raw bytes), per the ArFS reference implementation.
-        artools::crypto::PEM::BinaryContainer_t signingKey;
-        const std::string kDrivePrefix = "drive";
-        signingKey.insert(signingKey.end(), kDrivePrefix.begin(),
-                          kDrivePrefix.end());
-        auto driveIdBytes = uuidToBytes(d.driveId);
-        signingKey.insert(signingKey.end(), driveIdBytes.begin(),
-                          driveIdBytes.end());
+        // Derive the candidate drive keys (HKDF or argon2id-v1, with the
+        // double-encoded password fallback for non-ASCII passwords).
+        auto driveKeys = deriveDriveKeys(_wallet, d.driveId, d.signatureType,
+                                         d.driveKeyDerivation, password);
 
-        // 2. Sign the signing key with the wallet's private key. The ArFS
-        //    signature type determines the scheme:
-        //    - "1" (or absent): SHA-256 hash then unsalted RSA-PSS
-        //      (PEM::signRaw).
-        //    - "2": an ANS-104 DataItem deep-hash of the signing key, signed
-        //      with unsalted RSA-PSS.
-        std::string signature;
-        if (d.signatureType == "2") {
-          // ANS-104 DataItem deep-hash, matching arbundles'
-          // getSignatureData(): the signature data is the deepHash of
-          //   ["dataitem", "1", signatureType, owner, target, anchor,
-          //    avroTags, data]
-          // with no target/anchor, the tag Action: Drive-Signature-V2, and
-          // the data being the signing key ("drive" || driveIdBytes).
-          auto owner = _wallet.get_n();
-          auto digest = ANS104::getSignatureData(
-              "1", owner, {}, {},
-              {{"Action", "Drive-Signature-V2"}}, signingKey);
-          if (!_wallet.signRaw(digest, signature))
-            throw std::runtime_error("Drives: wallet signing failed");
-        } else {
-          // v1: SHA-256 hash then unsalted RSA-PSS.
-          if (!_wallet.signRaw(signingKey, signature))
-            throw std::runtime_error("Drives: wallet signing failed");
-        }
-
-        // Decode the base64url signature to raw bytes.
-        artools::crypto::BASE64url::CodingDataType sigBytes;
-        artools::crypto::BASE64url::decode(signature, sigBytes);
-
-        // 3. Derive the 256-bit drive key with HKDF-SHA256 per the ArFS
-        //    reference implementation: the signature is the input key
-        //    material, no salt, and the password as the info.
-        auto key = artools::crypto::HKDF::derive(
-            sigBytes, {},
-            artools::crypto::HKDF::BinaryContainer_t(password.begin(),
-                                                     password.end()),
-            32);
-
-        // 4. Decrypt the metadata with AES-256-GCM. The metadata body is raw
-        //    bytes (ciphertext || 16-byte tag); the IV comes from the
-        //    Cipher-IV tag (base64url).
+        // Decode the IV.
         artools::crypto::BASE64url::CodingDataType ivBytes;
         artools::crypto::BASE64url::decode(d.cipherIv, ivBytes);
 
-        artools::crypto::AESGCM::BinaryContainer_t cipherBytes(meta.begin(),
-                                                               meta.end());
-        meta = artools::crypto::AESGCM::decrypt(key, ivBytes, cipherBytes);
+        // Try each candidate key to decrypt the metadata.
+        bool decrypted = false;
+        for (const auto &key : driveKeys) {
+          try {
+            artools::crypto::AESGCM::BinaryContainer_t cipherBytes(
+                meta.begin(), meta.end());
+            meta = artools::crypto::AESGCM::decrypt(key, ivBytes, cipherBytes);
+            decrypted = true;
+            break;
+          } catch (const std::exception &) {
+            // Wrong key; try the next candidate.
+          }
+        }
+        if (!decrypted) continue; // wrong password; leave name empty
       }
 
       rapidjson::Document metaDoc;

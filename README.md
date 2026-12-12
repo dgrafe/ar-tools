@@ -47,7 +47,17 @@ ar-tools/
 │   │   │   └── sha384.h        # SHA-384 hashing
 │   │   ├── arfs/
 │   │   │   ├── ANS104.h        # ANS-104 DataItem format (Avro tags, signature data)
-│   │   │   └── Drives.h        # ArFS drive listing + private drive decryption
+│   │   │   ├── DriveKey.h      # ArFS drive key derivation (HKDF + argon2id-v1)
+│   │   │   ├── DriveKeyVersions.h # ArFS v0.17 drive key versions (key ring)
+│   │   │   ├── DriveReader.h   # ArFS drive reading/sync + file data decryption
+│   │   │   ├── DriveStateCache.h # Persisted drive state cache (JSON)
+│   │   │   ├── Drives.h        # ArFS drive listing + private drive decryption
+│   │   │   ├── Entities.h      # ArFS entity structs (drive, folder, file)
+│   │   │   ├── Metadata.h      # ArFS metadata JSON serialization
+│   │   │   ├── Revisions.h     # ArFS entity revisions
+│   │   │   ├── Snapshot.h      # ArFS snapshot parsing + in-memory cache
+│   │   │   ├── Tags.h          # ArFS tag name constants
+│   │   │   └── UUID.h          # UUID v4 generation/validation
 │   │   ├── protocol/
 │   │   │   ├── GetBalance.h      # Balance query via the Arweave gateway
 │   │   │   ├── GetPrice.h        # Transaction price (fee) query
@@ -71,6 +81,12 @@ ar-tools/
     ├── SHA384_tests.cpp
     ├── Transaction_tests.cpp
     ├── WalletRecovery_tests.cpp
+    ├── ArfsMetadata_tests.cpp      # ArFS UUID, tags, entities, metadata JSON
+    ├── ArfsDriveReader_tests.cpp   # ArFS DriveReader (query, parse, state)
+    ├── ArfsSnapshot_tests.cpp      # ArFS snapshot parsing + cache
+    ├── ArfsCrypto_tests.cpp        # ArFS AES-CTR + argon2id-v1
+    ├── ArfsDriveKey_tests.cpp      # ArFS drive key derivation (known-answer)
+    ├── ArfsDriveStateCache_tests.cpp # Drive state cache serialization
     └── main.cpp
 ```
 
@@ -321,34 +337,16 @@ artools::arfs::Drives drivesWithWallet(wallet);
 auto list2 = drivesWithWallet.listDrives("WALLET_ADDRESS", "drive-password");
 ```
 
-Private drives encrypt their metadata with **AES-256-GCM**. The drive key is
-derived per the ArFS specification:
-
-1. The wallet signs the signing key `"drive" || driveIdBytes` (the drive UUID
-   parsed into its 16 raw bytes) with its private key. The signature scheme
-   depends on the drive's `Signature-Type` tag:
-   - **v1** (type `1` or absent): SHA-256 hash then **unsalted RSA-PSS**
-     (`PEM::signRaw`).
-   - **v2** (type `2`): the **ANS-104 DataItem** deepHash of the signing key
-     (arbundles `getSignatureData`), signed with unsalted RSA-PSS.
-2. **HKDF-SHA256** derives a 256-bit drive key from the signature (input key
-   material), an empty salt and the drive password as the info.
-3. The metadata is decrypted with **AES-256-GCM** using the drive key and the
-   `Cipher-IV` tag.
-
-The generic primitives are exposed as reusable classes:
-
-- `crypto::DeepHash` — the Arweave deepHash algorithm (SHA-384 merkle root
-  over nested blobs/lists), used for transaction and DataItem signing.
-- `arfs::ANS104` — the ANS-104 DataItem format: Avro tag serialization
-  (`encodeTags`) and the signature-data deepHash (`getSignatureData`).
-- `crypto::HKDF` — HKDF-SHA256 key derivation (RFC 5869).
-- `crypto::AESGCM` — AES-256-GCM authenticated decryption.
+Private drives encrypt their metadata with **AES-256-GCM**; the drive key is
+derived per the ArFS specification (see [ArFS drive key
+derivation](#arfs-drive-key-derivation) below).
 
 ## User Documentation: `ar-drive`
 
-`ar-drive` is a command-line utility for listing the ArFS drives owned by a
-wallet. It shares the wallet-loading options with `ar-wallet`.
+`ar-drive` is a command-line utility for reading ArFS drives: listing the
+drives owned by a wallet, inspecting a drive's metadata, listing its files and
+folders, downloading file data, and syncing a drive's state to a local cache.
+It shares the wallet-loading options with `ar-wallet`.
 
 ### Invocation
 
@@ -361,8 +359,20 @@ ar-drive <command> [global options]
 | Command | Description |
 |---|---|
 | `list-drives [--password <pw>]` | Lists the ArFS drives of the wallet |
+| `drive-info <drive-id\|drive-name> [--password <pw>]` | Shows a drive's metadata |
+| `list-files <drive-id\|drive-name> [--password <pw>]` | Lists the files and folders of a drive |
+| `download <drive-id\|drive-name> <file-id\|file-name> [--password <pw>] [--out <path>\|--stdout]` | Downloads a file's data |
+| `sync <drive-id\|drive-name> [--password <pw>] [--cache <path>]` | Syncs a drive's state to a local cache |
 | `help` | Shows the help |
 | `version` | Shows the version |
+
+Each command provides command-specific help: `ar-drive <command> --help`.
+
+> **Tip**: Run `sync` once for a drive to cache its state locally
+> (`~/.ar-tools/cache/<drive-id>.json`). Subsequent `drive-info`, `list-files`
+> and `download` calls for that drive then read the cached state instead of
+> querying the gateway, which makes them considerably faster. Run `sync` again
+> to refresh the cache with the latest on-chain state.
 
 ### Global Options (Wallet Source)
 
@@ -371,7 +381,7 @@ ar-drive <command> [global options]
 | `--mnemonic ["<phrase>"]` | Loads the wallet from a BIP-39 phrase; without a phrase, prompts interactively |
 | `--jwk <path>` | Loads the wallet from a JWK file |
 | `--pem <path>` | Loads the wallet from a PEM file (overrides the default) |
-| `--gateway <host[:port]>` | Custom Arweave gateway (default: `arweave.net:443`) |
+| `--gateway <host[:port]>` | Custom Arweave gateway (default: `turbo-gateway.com:443`) |
 
 If **no** source is given, the default wallet at `~/.ar-tools/wallet.pem` is
 used.
@@ -388,14 +398,169 @@ ar-drive list-drives --password "drive-password"
 # List drives of a wallet from a JWK file
 ar-drive list-drives --jwk wallet.json
 
-# List drives via a custom gateway
-ar-drive list-drives --gateway arweave.net:443
+# Show a drive's metadata (by UUID)
+ar-drive drive-info 0a8f3584-66d6-4f12-be10-95356efd0356 --password "pw"
+
+# Show a drive's metadata (by name)
+ar-drive drive-info "My Drive" --password "pw"
+
+# List the files and folders of a drive
+ar-drive list-files 0a8f3584-66d6-4f12-be10-95356efd0356 --password "pw"
+
+# Download a file's data to the file name
+ar-drive download 0a8f3584-66d6-4f12-be10-95356efd0356 \
+    7810287d-2ef4-4aa9-b616-2ee8a4650e37 --password "pw"
+
+# Download a file's data by file name
+ar-drive download 0a8f3584-66d6-4f12-be10-95356efd0356 \
+    lorem.txt --password "pw"
+
+# Download a file's data to a specific path
+ar-drive download 0a8f3584-66d6-4f12-be10-95356efd0356 \
+    7810287d-2ef4-4aa9-b616-2ee8a4650e37 --password "pw" --out /tmp/lorem.txt
+
+# Download a file's data to stdout (for piping/redirecting)
+ar-drive download 0a8f3584-66d6-4f12-be10-95356efd0356 \
+    lorem.txt --password "pw" --stdout | cat
+
+# Pipe a downloaded file into another command
+ar-drive download 0a8f3584-66d6-4f12-be10-95356efd0356 \
+    lorem.txt --password "pw" --stdout | wc -c
+
+# Redirect a downloaded file to a file via the shell
+ar-drive download 0a8f3584-66d6-4f12-be10-95356efd0356 \
+    lorem.txt --password "pw" --stdout > /tmp/lorem.txt
+
+# Download a file's data to a demo file name
+ar-drive download 0a8f3584-66d6-4f12-be10-95356efd0356 \
+    7810287d-2ef4-4aa9-b616-2ee8a4650e37 --password "pw" --out lorem-demo.txt
+
+# Sync a drive's state to the default cache (~/.ar-tools/cache/<drive-id>.json)
+ar-drive sync 0a8f3584-66d6-4f12-be10-95356efd0356 --password "pw"
+
+# Sync a drive's state to a custom cache path
+ar-drive sync 0a8f3584-66d6-4f12-be10-95356efd0356 --password "pw" \
+    --cache /tmp/drive-cache.json
 ```
 
-Private drives are decrypted when a password is given; without it their names
-are shown as `(unnamed)`.
+After a `sync`, subsequent `drive-info`, `list-files` and `download` calls for
+that drive read the cached state from disk instead of querying the gateway,
+which speeds them up considerably. Run `sync` again to refresh the cache with
+the latest on-chain state.
 
-### Security Notes
+Private drives are decrypted when a password is given; without it their names
+are shown as `(unnamed)` and private file data cannot be downloaded.
+
+With `--stdout`, the file's raw data is written to standard output so it can
+be piped or redirected. The status message is written to standard error, so
+`stdout` carries only the file data. `--stdout` and `--out` are mutually
+exclusive.
+
+### Referencing drives and files
+
+Drives and files can be referenced either by their **UUID** or by their
+**name**:
+
+- **Drives** accept a `Drive-Id` UUID (e.g. `0a8f3584-66d6-4f12-be10-95356efd0356`)
+  or a drive name (e.g. `"My Drive"`). A name is resolved by listing the
+  wallet's drives and using the first drive whose name matches.
+- **Files** accept a `File-Id` UUID (e.g. `7810287d-2ef4-4aa9-b616-2ee8a4650e37`)
+  or a file name (e.g. `lorem.txt`). A name is matched against the files of
+  the drive. Since file names are not unique within a drive, a name that
+  matches **more than one** file is rejected as ambiguous and all matching
+  UUIDs are listed, so you can pick the right one by UUID.
+
+```bash
+# Drive by UUID
+ar-drive drive-info 0a8f3584-66d6-4f12-be10-95356efd0356 --password "pw"
+
+# Drive by name
+ar-drive drive-info "My Drive" --password "pw"
+
+# File by UUID
+ar-drive download 0a8f3584-66d6-4f12-be10-95356efd0356 \
+    7810287d-2ef4-4aa9-b616-2ee8a4650e37 --password "pw"
+
+# File by name
+ar-drive download 0a8f3584-66d6-4f12-be10-95356efd0356 \
+    lorem.txt --password "pw"
+```
+
+### Reading ArFS drives (`arfs::DriveReader`)
+
+The `arfs::DriveReader` class reads and synchronises an ArFS drive from an
+Arweave gateway. It queries the gateway's GraphQL endpoint for all
+transactions tagged with a given `Drive-Id`, groups them by entity UUID
+keeping only the newest revision per entity, and reconstructs the drive's
+current state (folders and files). Private drives are decrypted with the
+owning wallet and the drive password.
+
+```cpp
+artools::crypto::PEM wallet("wallet.pem");
+artools::arfs::DriveReader reader(wallet);
+auto state = reader.readDrive("0a8f3584-66d6-4f12-be10-95356efd0356", "pw");
+
+// Download and decrypt a file's data.
+std::string data = reader.fetchFileData(
+    "0a8f3584-66d6-4f12-be10-95356efd0356",   // drive id
+    "7810287d-2ef4-4aa9-b616-2ee8a4650e37",   // file id
+    "WBC5Ta-X4FuGOJPZcBjbm3XIKM1M-1j3YxpFqn3fsXI", // data transaction id
+    "AES256-GCM",                             // cipher
+    "OxPT7M87zpgB956Z",                       // metadata Cipher-IV
+    "2",                                      // signature type
+    "",                                       // drive key derivation
+    "pw");                                    // password
+```
+
+For private files, `fetchFileData` reads the data transaction's own
+`Cipher-IV` tag (which differs from the metadata transaction's) and decrypts
+the data with the file key derived from the drive key and the file id.
+
+### ArFS drive key derivation
+
+Private drives encrypt their metadata with **AES-256-GCM**. The drive key is
+derived per the ArFS specification:
+
+1. The wallet signs the signing key `"drive" || driveIdBytes` (the drive UUID
+   parsed into its 16 raw bytes) with its private key. The signature scheme
+   depends on the drive's `Signature-Type` tag:
+   - **v1** (type `1` or absent): SHA-256 hash then **unsalted RSA-PSS**
+     (`PEM::signRaw`).
+   - **v2** (type `2`): the **ANS-104 DataItem** deepHash of the signing key
+     (arbundles `getSignatureData`), signed with unsalted RSA-PSS.
+2. **HKDF-SHA256** derives a 256-bit drive key from the signature (input key
+   material), an empty salt and the drive password as the info.
+3. The metadata is decrypted with **AES-256-GCM** using the drive key and the
+   `Cipher-IV` tag.
+
+For ArFS v0.16+ drives (`Drive-Key-Derivation: argon2id-v1`), the password is
+first stretched with **Argon2id** before HKDF. ArFS v0.17 adds **Drive Key
+Versions**: a password change writes a Drive Key entity carrying the drive's
+earlier keys, encrypted under the new one, so a reader with the newest
+password can recover every key the drive ever had.
+
+The generic primitives are exposed as reusable classes:
+
+- `crypto::DeepHash` — the Arweave deepHash algorithm (SHA-384 merkle root
+  over nested blobs/lists), used for transaction and DataItem signing.
+- `arfs::ANS104` — the ANS-104 DataItem format: Avro tag serialization
+  (`encodeTags`) and the signature-data deepHash (`getSignatureData`).
+- `crypto::HKDF` — HKDF-SHA256 key derivation (RFC 5869).
+- `crypto::AESGCM` — AES-256-GCM authenticated decryption.
+- `crypto::Argon2idV1` — Argon2id password stretching (ArFS v0.16).
+- `arfs::DriveKeyVersions` — ArFS v0.17 drive key versions (key ring).
+
+## References
+
+The ArFS implementation follows the official ArFS specification:
+
+- **ArFS documentation**: <https://docs.ar.io/build/advanced/arfs/>
+- **ArFS reading data**: <https://docs.ar.io/build/advanced/arfs/reading-data/>
+- **ArFS reference implementation** (ardrive-web):
+  <https://github.com/ardriveapp/ardrive-web/blob/dev/docs/ArweaveFS.md>
+- **Arweave GraphQL**: <https://docs.ar.io/build/advanced/arweave-graphql/>
+
+## Security Notes
 
 - The mnemonic is only shown when creating a wallet (`create-*`) and is the
   only way to restore a wallet **without** a PEM/JWK file. Store it securely

@@ -17,15 +17,21 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 // Terminal echo control for the interactive mnemonic prompt (POSIX termios).
 #include <termios.h>
 #include <unistd.h>
 
+#include <arfs/DriveReader.h>
+#include <arfs/DriveStateCache.h>
 #include <arfs/Drives.h>
+#include <arfs/Snapshot.h>
+#include <arfs/UUID.h>
 #include <crypto/bip39.h>
 #include <crypto/jwk.h>
 #include <crypto/pem.h>
@@ -57,6 +63,10 @@ void printUsage(const char *prog) {
   std::cerr << "Usage: " << prog << " <command> [global options]\n\n"
             << "Commands:\n"
             << "  list-drives     list the ArFS drives of the wallet\n"
+            << "  drive-info      show a drive's metadata\n"
+            << "  list-files      list the files and folders of a drive\n"
+            << "  download        download a file's data\n"
+            << "  sync            sync a drive's state to a local cache\n"
             << "  help            show this help\n"
             << "  version         show the version\n\n"
             << "Global options (select the wallet source):\n"
@@ -66,7 +76,7 @@ void printUsage(const char *prog) {
             << "  --pem <path>            load wallet from a PEM file (overrides "
                "the default)\n"
             << "  --gateway <host[:port]> use a custom Arweave gateway "
-               "(default: arweave.net:443)\n\n"
+               "(default: turbo-gateway.com:443)\n\n"
             << "If no wallet source is given, the default PEM file "
                "~/.ar-tools/wallet.pem is used.\n"
             << "Run '" << prog << " <command> --help' for command-specific "
@@ -83,6 +93,41 @@ void printCommandUsage(const char *prog, const std::string &command) {
               << "Lists the ArFS drives owned by the wallet.\n"
               << "  --password <pw>  password for deriving the drive key; "
                  "without a value, prompts interactively\n";
+  } else if (command == "drive-info") {
+    std::cerr << "Usage: " << prog << " drive-info <drive-id|drive-name> "
+                 "[--password <pw>] [global options]\n"
+              << "Shows a drive's metadata.\n"
+              << "  <drive-id|drive-name>  the drive's UUID or name\n"
+              << "  --password <pw>  password for private drives; without a "
+                 "value, prompts interactively\n";
+  } else if (command == "list-files") {
+    std::cerr << "Usage: " << prog << " list-files <drive-id|drive-name> "
+                 "[--password <pw>] [global options]\n"
+              << "Lists the files and folders of a drive.\n"
+              << "  <drive-id|drive-name>  the drive's UUID or name\n"
+              << "  --password <pw>  password for private drives; without a "
+                 "value, prompts interactively\n";
+  } else if (command == "download") {
+    std::cerr << "Usage: " << prog << " download <drive-id|drive-name> "
+                 "<file-id|file-name> [--password <pw>] [--out <path>|--stdout] "
+                 "[global options]\n"
+              << "Downloads a file's data.\n"
+              << "  <drive-id|drive-name>  the drive's UUID or name\n"
+              << "  <file-id|file-name>    the file's UUID or name\n"
+              << "  --password <pw>  password for private drives; without a "
+                 "value, prompts interactively\n"
+              << "  --out <path>     output file path (default: the file name)\n"
+              << "  --stdout         write the data to stdout (for piping); "
+                 "mutually exclusive with --out\n";
+  } else if (command == "sync") {
+    std::cerr << "Usage: " << prog << " sync <drive-id|drive-name> "
+                 "[--password <pw>] [--cache <path>] [global options]\n"
+              << "Syncs a drive's state to a local cache.\n"
+              << "  <drive-id|drive-name>  the drive's UUID or name\n"
+              << "  --password <pw>  password for private drives; without a "
+                 "value, prompts interactively\n"
+              << "  --cache <path>   cache file path (default: "
+                 "~/.ar-tools/cache/<drive-id>.json)\n";
   } else {
     printUsage(prog);
   }
@@ -200,9 +245,21 @@ artools::wallet::WalletInstance_t loadWallet(char **argv, int argc, int start) {
       if (i + 1 >= argc)
         throw std::runtime_error("--gateway requires a value");
       ++i;
-    } else {
+    } else if (opt == "--out" || opt == "--cache") {
+      // Command-specific option; skip it and its value here. It is parsed by
+      // the command handler.
+      if (i + 1 >= argc)
+        throw std::runtime_error(opt + " requires a value");
+      ++i;
+    } else if (opt == "--stdout") {
+      // Command-specific option (download); no value. Parsed by the command
+      // handler.
+    } else if (!opt.empty() && opt[0] == '-') {
+      // Unknown option: report it.
       throw std::runtime_error("unknown global option '" + opt + "'");
     }
+    // Otherwise it is a positional argument (e.g. a drive id or name); ignore
+    // it here. It is consumed by the command handler.
   }
 
   // No explicit source given: fall back to the default PEM file.
@@ -299,6 +356,471 @@ int cmdListDrives(const artools::wallet::WalletInstance_t &wallet, char **argv,
   return 0;
 }
 
+/**
+ * @brief Parses the common --password and --gateway options.
+ *
+ * Scans the argument list (starting at @p start) for --password and --gateway.
+ * --password may be given without a value (interactive prompt). Global
+ * wallet-source options (--mnemonic/--jwk/--pem) are skipped.
+ *
+ * @param argv     the argument vector
+ * @param argc     the number of arguments
+ * @param start    index of the first option
+ * @param password receives the password (may be empty)
+ * @param gateway  receives the gateway value (may be empty)
+ * @throws std::runtime_error on an unknown option
+ */
+void parseCommonOptions(char **argv, int argc, int start,
+                        std::string &password, std::string &gateway) {
+  for (int i = start; i < argc; ++i) {
+    std::string opt = argv[i];
+    if (opt == "--password") {
+      if (i + 1 < argc && argv[i + 1][0] != '-') {
+        password = argv[++i];
+      } else {
+        std::cout << "Enter drive password: " << std::flush;
+        password = readSecretLine();
+      }
+    } else if (opt == "--gateway") {
+      if (i + 1 >= argc)
+        throw std::runtime_error("--gateway requires a value");
+      gateway = argv[++i];
+    } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
+      if (opt == "--mnemonic") {
+        if (i + 1 < argc && argv[i + 1][0] != '-')
+          ++i;
+      } else {
+        if (i + 1 >= argc)
+          throw std::runtime_error(opt + " requires a file path");
+        ++i;
+      }
+    } else if (opt == "--out" || opt == "--cache") {
+      // Command-specific option; skip it and its value here. It is parsed by
+      // the command handler.
+      if (i + 1 >= argc)
+        throw std::runtime_error(opt + " requires a value");
+      ++i;
+    } else if (opt == "--stdout") {
+      // Command-specific option (download); no value. Parsed by the command
+      // handler.
+    } else {
+      throw std::runtime_error("unknown option '" + opt + "'");
+    }
+  }
+}
+
+/**
+ * @brief Builds a DriveReader for the wallet, optionally with a custom
+ *        gateway.
+ *
+ * @param wallet  the wallet
+ * @param gateway the gateway value (may be empty)
+ * @return        the DriveReader
+ */
+artools::arfs::DriveReader makeReader(
+    const artools::wallet::WalletInstance_t &wallet,
+    const std::string &gateway) {
+  if (!gateway.empty()) {
+    std::string host, port;
+    parseGateway(gateway, host, port);
+    return artools::arfs::DriveReader(wallet->getPEM(), host, port);
+  }
+  return artools::arfs::DriveReader(wallet->getPEM());
+}
+
+/**
+ * @brief Resolves a drive identifier to a drive UUID.
+ *
+ * Accepts either a drive UUID directly, or a drive name. For a name, the
+ * wallet's drives are listed and the first drive whose name matches is used.
+ *
+ * @param wallet   the wallet
+ * @param gateway  the gateway value (may be empty)
+ * @param password the drive password (for private drives)
+ * @param idOrName the drive UUID or name
+ * @return         the drive UUID
+ * @throws std::runtime_error if the name cannot be resolved
+ */
+std::string resolveDriveId(const artools::wallet::WalletInstance_t &wallet,
+                           const std::string &gateway,
+                           const std::string &password,
+                           const std::string &idOrName) {
+  // If it looks like a UUID, use it directly.
+  if (artools::arfs::UUID::isValid(idOrName)) return idOrName;
+
+  // Otherwise treat it as a drive name and look it up.
+  artools::arfs::Drives drives;
+  if (!gateway.empty()) {
+    std::string host, port;
+    parseGateway(gateway, host, port);
+    drives = artools::arfs::Drives(wallet->getPEM(), host, port);
+  } else {
+    drives = artools::arfs::Drives(wallet->getPEM());
+  }
+
+  auto list = drives.listDrives(wallet->getWalletAddress(), password);
+  for (const auto &d : list) {
+    if (d.name == idOrName) return d.driveId;
+  }
+  throw std::runtime_error("no drive found with name: " + idOrName);
+}
+
+/**
+ * @brief Returns the default cache path for a drive.
+ *
+ * Resolves to ~/.ar-tools/cache/<drive-id>.json.
+ *
+ * @param driveId the drive's UUID
+ * @return        the cache file path
+ */
+std::string defaultCachePath(const std::string &driveId) {
+  const char *home = std::getenv("HOME");
+  std::filesystem::path base =
+      home ? std::filesystem::path(home) : std::filesystem::current_path();
+  return (base / kDefaultPemDir / "cache" / (driveId + ".json")).string();
+}
+
+/**
+ * @brief Loads a drive's state, using the local cache when available.
+ *
+ * Reads the drive state from the cache file (~/.ar-tools/cache/<drive-id>.json)
+ * if it exists. Otherwise it fetches the state fresh from the gateway. The
+ * cache is not updated here; run `sync` to refresh it.
+ *
+ * @param wallet   the wallet
+ * @param gateway  the gateway value (may be empty)
+ * @param driveId  the drive's UUID
+ * @param password the drive password (for private drives)
+ * @return         the drive state
+ */
+artools::arfs::DriveState loadDriveState(
+    const artools::wallet::WalletInstance_t &wallet,
+    const std::string &gateway, const std::string &driveId,
+    const std::string &password) {
+  // Try the cache first.
+  artools::arfs::DriveStateCache cache;
+  auto cached = cache.load(defaultCachePath(driveId));
+  if (!cached.drive.driveId.empty()) return cached;
+
+  // No cache: fetch fresh from the gateway.
+  auto reader = makeReader(wallet, gateway);
+  return reader.readDrive(driveId, password);
+}
+
+/**
+ * @brief Shows a drive's metadata.
+ *
+ * @param wallet the wallet
+ * @param argv   the argument vector
+ * @param argc   the number of arguments
+ * @param start  index of the first option
+ * @return       0 on success, non-zero on failure
+ */
+int cmdDriveInfo(const artools::wallet::WalletInstance_t &wallet, char **argv,
+                 int argc, int start) {
+  if (start >= argc)
+    throw std::runtime_error("drive-info requires a <drive-id> or <drive-name>");
+  std::string idOrName = argv[start++];
+
+  std::string password, gateway;
+  parseCommonOptions(argv, argc, start, password, gateway);
+
+  // Resolve the drive id (accepts a UUID or a drive name).
+  std::string driveId = resolveDriveId(wallet, gateway, password, idOrName);
+
+  auto state = loadDriveState(wallet, gateway, driveId, password);
+
+  const auto &d = state.drive;
+  std::cout << "Drive: " << (d.name.empty() ? "(unnamed)" : d.name)
+            << std::endl;
+  std::cout << "  id:                " << d.driveId << std::endl;
+  std::cout << "  privacy:           " << d.privacy << std::endl;
+  std::cout << "  rootFolderId:      " << d.rootFolderId << std::endl;
+  std::cout << "  signatureType:     "
+            << (d.signatureType.empty() ? "(none)" : d.signatureType)
+            << std::endl;
+  std::cout << "  driveKeyDerivation: "
+            << (d.driveKeyDerivation.empty() ? "(hkdf)" : d.driveKeyDerivation)
+            << std::endl;
+  std::cout << "  folders:           " << state.folders.size() << std::endl;
+  std::cout << "  files:             " << state.files.size() << std::endl;
+  return 0;
+}
+
+/**
+ * @brief Recursively prints a folder and its children as a tree.
+ *
+ * Prints the folder at the given depth, then its subfolders and files (those
+ * whose parentFolderId matches). Uses a depth-first traversal from the root
+ * folder.
+ *
+ * @param state    the drive state
+ * @param folderId the folder to print
+ * @param depth    the current tree depth (for indentation)
+ */
+void printFolderTree(const artools::arfs::DriveState &state,
+                     const std::string &folderId, int depth) {
+  std::string indent(static_cast<std::size_t>(depth) * 2, ' ');
+
+  // Print the folder itself (if it exists).
+  auto folderIt = state.folders.find(folderId);
+  if (folderIt != state.folders.end()) {
+    const auto &folder = folderIt->second;
+    std::cout << indent << "[dir]  " << folder.name << std::endl;
+    std::cout << indent << "         id: " << folderId << std::endl;
+  }
+
+  // Print subfolders (children whose parentFolderId == folderId).
+  for (const auto &[id, f] : state.folders) {
+    if (f.parentFolderId == folderId) printFolderTree(state, id, depth + 1);
+  }
+
+  // Print files in this folder.
+  for (const auto &[id, file] : state.files) {
+    if (file.parentFolderId == folderId) {
+      std::cout << indent << "[file] " << file.name << std::endl;
+      std::cout << indent << "         id: " << id << std::endl;
+      std::cout << indent << "         size: " << file.size << std::endl;
+      std::cout << indent << "         dataTxId: " << file.dataTxId << std::endl;
+    }
+  }
+}
+
+/**
+ * @brief Lists the files and folders of a drive.
+ *
+ * @param wallet the wallet
+ * @param argv   the argument vector
+ * @param argc   the number of arguments
+ * @param start  index of the first option
+ * @return       0 on success, non-zero on failure
+ */
+int cmdListFiles(const artools::wallet::WalletInstance_t &wallet, char **argv,
+                 int argc, int start) {
+  if (start >= argc)
+    throw std::runtime_error("list-files requires a <drive-id> or <drive-name>");
+  std::string idOrName = argv[start++];
+
+  std::string password, gateway;
+  parseCommonOptions(argv, argc, start, password, gateway);
+
+  // Resolve the drive id (accepts a UUID or a drive name).
+  std::string driveId = resolveDriveId(wallet, gateway, password, idOrName);
+
+  auto state = loadDriveState(wallet, gateway, driveId, password);
+
+  if (state.folders.empty() && state.files.empty()) {
+    std::cout << "No files or folders found." << std::endl;
+    return 0;
+  }
+
+  // Print the drive as a tree, starting at the root folder.
+  printFolderTree(state, state.drive.rootFolderId, 0);
+  return 0;
+}
+
+/**
+ * @brief Downloads a file's data.
+ *
+ * @param wallet the wallet
+ * @param argv   the argument vector
+ * @param argc   the number of arguments
+ * @param start  index of the first option
+ * @return       0 on success, non-zero on failure
+ */
+int cmdDownload(const artools::wallet::WalletInstance_t &wallet, char **argv,
+                int argc, int start) {
+  if (start + 1 >= argc)
+    throw std::runtime_error(
+        "download requires <drive-id|drive-name> <file-id|file-name>");
+  std::string idOrName = argv[start++];
+  std::string fileArg = argv[start++];
+
+  std::string password, gateway, outPath;
+  bool toStdout = false;
+  for (int i = start; i < argc; ++i) {
+    std::string opt = argv[i];
+    if (opt == "--out") {
+      if (i + 1 >= argc)
+        throw std::runtime_error("--out requires a path");
+      outPath = argv[++i];
+    } else if (opt == "--stdout") {
+      toStdout = true;
+    } else if (opt == "--password" || opt == "--gateway" ||
+               opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
+      // Handled below via parseCommonOptions; skip the value.
+      if (opt == "--mnemonic" || opt == "--password") {
+        if (i + 1 < argc && argv[i + 1][0] != '-')
+          ++i;
+      } else {
+        if (i + 1 >= argc)
+          throw std::runtime_error(opt + " requires a value");
+        ++i;
+      }
+    } else {
+      throw std::runtime_error("unknown option '" + opt + "'");
+    }
+  }
+  if (toStdout && !outPath.empty())
+    throw std::runtime_error("--stdout and --out are mutually exclusive");
+
+  // Re-parse password/gateway from the original option range.
+  std::string pw, gw;
+  parseCommonOptions(argv, argc, start, pw, gw);
+  password = pw;
+  gateway = gw;
+
+  // Resolve the drive id (accepts a UUID or a drive name).
+  std::string driveId = resolveDriveId(wallet, gateway, password, idOrName);
+
+  auto state = loadDriveState(wallet, gateway, driveId, password);
+
+  // Resolve the file: the second argument is either a File-Id UUID or a file
+  // name. A UUID is looked up directly; a name is matched against the files
+  // of the drive.
+  std::string fileId = fileArg;
+  auto it = state.files.find(fileId);
+  if (it == state.files.end() &&
+      !artools::arfs::UUID::isValid(fileArg)) {
+    // Collect every file whose name matches. If more than one file shares the
+    // name, the reference is ambiguous: report all matches so the user can
+    // pick the right one by UUID.
+    std::vector<std::string> matches;
+    for (const auto &[id, f] : state.files) {
+      if (f.name == fileArg) matches.push_back(id);
+    }
+    if (matches.size() == 1) {
+      fileId = matches[0];
+      it = state.files.find(fileId);
+    } else if (matches.size() > 1) {
+      std::string msg = "ambiguous file name '" + fileArg +
+                        "': " + std::to_string(matches.size()) +
+                        " files match. Use the file's UUID instead:";
+      for (const auto &id : matches)
+        msg += "\n  " + id + "  " + fileArg;
+      throw std::runtime_error(msg);
+    }
+  }
+  if (it == state.files.end()) {
+    // The file was not found. Show the available files to help the user.
+    std::string msg = "file not found: " + fileArg;
+    if (!state.files.empty()) {
+      msg += "\nAvailable files:";
+      for (const auto &[id, f] : state.files)
+        msg += "\n  " + id + "  " + f.name;
+    }
+    throw std::runtime_error(msg);
+  }
+  const auto &file = it->second;
+
+  // Fetch the file data transaction (always from the gateway).
+  auto reader = makeReader(wallet, gateway);
+  std::string data = reader.fetchFileData(
+      driveId, fileId, file.dataTxId, file.cipher, file.cipherIv,
+      state.drive.signatureType, state.drive.driveKeyDerivation, password);
+
+  if (toStdout) {
+    // Write the raw data to stdout so it can be piped or redirected. The
+    // status message goes to stderr so it does not corrupt the data stream.
+    std::cout.write(data.data(), static_cast<std::streamsize>(data.size()));
+    if (!std::cout)
+      throw std::runtime_error("write to stdout failed");
+    std::cerr << "Downloaded " << file.name << " (" << data.size()
+              << " bytes) to stdout" << std::endl;
+    return 0;
+  }
+
+  // Resolve the output path: --out, or the file name.
+  std::string path = outPath.empty() ? file.name : outPath;
+
+  std::ofstream out(path, std::ios::binary);
+  if (!out) throw std::runtime_error("cannot open output file: " + path);
+  out.write(data.data(), static_cast<std::streamsize>(data.size()));
+  if (!out) throw std::runtime_error("write failed: " + path);
+
+  std::cout << "Downloaded " << file.name << " (" << data.size()
+            << " bytes) to " << path << std::endl;
+  return 0;
+}
+
+/**
+ * @brief Resolves a drive identifier to a drive UUID.
+ *
+ * Accepts either a drive UUID directly, or a drive name. For a name, the
+ * wallet's drives are listed and the first drive whose name matches is used.
+ *
+ * @param wallet   the wallet
+ * @param gateway  the gateway value (may be empty)
+ * @param password the drive password (for private drives)
+ * @param idOrName the drive UUID or name
+ * @return         the drive UUID
+ * @throws std::runtime_error if the name cannot be resolved
+ */
+/**
+ * @brief Syncs a drive's state to a local cache.
+ *
+ * @param wallet the wallet
+ * @param argv   the argument vector
+ * @param argc   the number of arguments
+ * @param start  index of the first option
+ * @return       0 on success, non-zero on failure
+ */
+int cmdSync(const artools::wallet::WalletInstance_t &wallet, char **argv,
+            int argc, int start) {
+  if (start >= argc)
+    throw std::runtime_error("sync requires a <drive-id> or <drive-name>");
+  std::string idOrName = argv[start++];
+
+  std::string password, gateway, cachePath;
+  for (int i = start; i < argc; ++i) {
+    std::string opt = argv[i];
+    if (opt == "--cache") {
+      if (i + 1 >= argc)
+        throw std::runtime_error("--cache requires a path");
+      cachePath = argv[++i];
+    } else if (opt == "--password" || opt == "--gateway" ||
+               opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
+      // Skip the option's value (if present). --password may be given without
+      // a value (interactive prompt).
+      if (opt == "--mnemonic" || opt == "--password") {
+        if (i + 1 < argc && argv[i + 1][0] != '-')
+          ++i;
+      } else {
+        if (i + 1 >= argc)
+          throw std::runtime_error(opt + " requires a value");
+        ++i;
+      }
+    } else {
+      throw std::runtime_error("unknown option '" + opt + "'");
+    }
+  }
+
+  std::string pw, gw;
+  parseCommonOptions(argv, argc, start, pw, gw);
+  password = pw;
+  gateway = gw;
+
+  // Resolve the drive id (accepts a UUID or a drive name).
+  std::string driveId = resolveDriveId(wallet, gateway, password, idOrName);
+
+  // Default cache path: ~/.ar-tools/cache/<drive-id>.json
+  if (cachePath.empty()) cachePath = defaultCachePath(driveId);
+
+  auto reader = makeReader(wallet, gateway);
+  auto state = reader.readDrive(driveId, password);
+
+  // Persist the updated cache.
+  std::filesystem::create_directories(
+      std::filesystem::path(cachePath).parent_path());
+  artools::arfs::DriveStateCache cache;
+  cache.save(cachePath, state);
+
+  std::cout << "Synced drive " << driveId << ": " << state.folders.size()
+            << " folders, " << state.files.size() << " files" << std::endl;
+  std::cout << "Cache: " << cachePath << std::endl;
+  return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -328,17 +850,24 @@ int main(int argc, char **argv) {
       return 0;
     }
 
-    if (command != "list-drives") {
-      std::cerr << "Error: unknown command '" << command << "'\n";
-      printUsage(argv[0]);
-      return 1;
-    }
-
     // Global options follow the command. loadWallet falls back to the
     // default PEM file if no explicit source is given.
     auto wallet = loadWallet(argv, argc, 2);
 
-    return cmdListDrives(wallet, argv, argc, 2);
+    if (command == "list-drives")
+      return cmdListDrives(wallet, argv, argc, 2);
+    if (command == "drive-info")
+      return cmdDriveInfo(wallet, argv, argc, 2);
+    if (command == "list-files")
+      return cmdListFiles(wallet, argv, argc, 2);
+    if (command == "download")
+      return cmdDownload(wallet, argv, argc, 2);
+    if (command == "sync")
+      return cmdSync(wallet, argv, argc, 2);
+
+    std::cerr << "Error: unknown command '" << command << "'\n";
+    printUsage(argv[0]);
+    return 1;
 
   } catch (const std::exception &e) {
     std::cerr << "Error: " << e.what() << std::endl;

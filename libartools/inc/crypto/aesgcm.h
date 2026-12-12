@@ -56,6 +56,26 @@ public:
   static std::string decrypt(const BinaryContainer_t &key,
                              const BinaryContainer_t &iv,
                              const BinaryContainer_t &ciphertext);
+
+  /**
+   * @brief Decrypts an AES-256-GCM ciphertext with associated data (AAD).
+   *
+   * The 16-byte authentication tag must be appended to the ciphertext. The
+   * associated data is authenticated but not encrypted; it must match the AAD
+   * used at encryption time or decryption fails.
+   *
+   * @param key        the 32-byte AES key
+   * @param iv         the 12-byte GCM IV
+   * @param aad        the associated data (may be empty)
+   * @param ciphertext the encrypted bytes with the tag appended
+   * @return           the decrypted plaintext
+   * @throws std::runtime_error if decryption fails (e.g. wrong key, tampered
+   *         data)
+   */
+  static std::string decryptWithAad(const BinaryContainer_t &key,
+                                    const BinaryContainer_t &iv,
+                                    const BinaryContainer_t &aad,
+                                    const BinaryContainer_t &ciphertext);
 };
 
 } // namespace crypto

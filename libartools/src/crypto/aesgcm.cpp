@@ -27,6 +27,13 @@ namespace crypto {
 std::string AESGCM::decrypt(const BinaryContainer_t &key,
                             const BinaryContainer_t &iv,
                             const BinaryContainer_t &ciphertext) {
+  return decryptWithAad(key, iv, {}, ciphertext);
+}
+
+std::string AESGCM::decryptWithAad(const BinaryContainer_t &key,
+                                   const BinaryContainer_t &iv,
+                                   const BinaryContainer_t &aad,
+                                   const BinaryContainer_t &ciphertext) {
 
   if (key.size() != 32)
     throw std::runtime_error("AESGCM: AES key must be 32 bytes");
@@ -50,6 +57,13 @@ std::string AESGCM::decrypt(const BinaryContainer_t &key,
       break;
     if (EVP_DecryptInit_ex(ctx, nullptr, nullptr, key.data(), iv.data()) != 1)
       break;
+
+    // Provide the associated data (authenticated, not encrypted).
+    if (!aad.empty()) {
+      int aadLen = 0;
+      if (EVP_DecryptUpdate(ctx, nullptr, &aadLen, aad.data(), aad.size()) != 1)
+        break;
+    }
 
     // The tag is the last kTagLength bytes of the ciphertext.
     std::size_t ctLen = ciphertext.size() - kTagLength;

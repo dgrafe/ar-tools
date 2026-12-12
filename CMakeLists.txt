@@ -44,10 +44,20 @@ set(ARTOOLS_SOURCES
     libartools/src/crypto/sha384.cpp
     libartools/src/crypto/hkdf.cpp
     libartools/src/crypto/aesgcm.cpp
+    libartools/src/crypto/aesctr.cpp
+    libartools/src/crypto/argon2id_v1.cpp
     libartools/src/crypto/deep_hash.cpp
     libartools/src/transport/TLSClient.cpp
     libartools/src/arfs/ANS104.cpp
     libartools/src/arfs/Drives.cpp
+    libartools/src/arfs/DriveKey.cpp
+    libartools/src/arfs/UUID.cpp
+    libartools/src/arfs/Tags.cpp
+    libartools/src/arfs/Metadata.cpp
+    libartools/src/arfs/DriveReader.cpp
+    libartools/src/arfs/Snapshot.cpp
+    libartools/src/arfs/DriveKeyVersions.cpp
+    libartools/src/arfs/DriveStateCache.cpp
     libartools/src/protocol/GetBalance.cpp
     libartools/src/protocol/GetTurboBalance.cpp
     libartools/src/protocol/GetTxAnchor.cpp
@@ -70,7 +80,8 @@ target_compile_definitions(artools
 target_link_libraries(artools
   PUBLIC
     OpenSSL::Crypto
-    OpenSSL::SSL)
+    OpenSSL::SSL
+    argon2)
 
 # --- Executable --------------------------------------------------------------
 add_executable(ar-wallet ar-wallet/main.cpp)

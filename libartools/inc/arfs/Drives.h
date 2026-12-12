@@ -57,6 +57,9 @@ struct Drive {
   std::string signatureType;
   // Drive auth mode ("password"); empty for public drives.
   std::string driveAuthMode;
+  // How the drive key is derived (e.g. "argon2id-v1", ArFS v0.16); empty for
+  // public drives or HKDF drives.
+  std::string driveKeyDerivation;
 };
 
 /**
@@ -79,7 +82,7 @@ class Drives {
 public:
   using BinaryContainer_t = artools::types::BinaryContainer_t;
 
-  static constexpr const char *kHost = "arweave.net";
+  static constexpr const char *kHost = "turbo-gateway.com";
   static constexpr const char *kPort = "443";
 
   // GraphQL pagination limit per request.

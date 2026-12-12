@@ -576,6 +576,46 @@ bool PEM::signRaw(const BinaryContainer_t &msg, std::string &sig) const {
   return true;
 }
 
+bool PEM::signRawNoHash(const BinaryContainer_t &msg, std::string &sig) const {
+
+  auto ctx = PrivateKeyContext_t(EVP_PKEY_CTX_new(_pkey.get(), nullptr),
+                                 EVP_PKEY_CTX_free);
+  if (EVP_PKEY_sign_init(ctx.get()) <= 0)
+    throw std::runtime_error(std::string("EVP_PKEY_sign_init: ") +
+                             ERR_error_string(ERR_get_error(), nullptr));
+  if (EVP_PKEY_CTX_set_rsa_padding(ctx.get(), RSA_PKCS1_PSS_PADDING) <= 0)
+    throw std::runtime_error(std::string("EVP_PKEY_CTX_set_rsa_padding: ") +
+                             ERR_error_string(ERR_get_error(), nullptr));
+  if (EVP_PKEY_CTX_set_signature_md(ctx.get(), EVP_sha256()) <= 0)
+    throw std::runtime_error(
+        std::string("EVP_PKEY_CTX_set_signature_md: ") +
+        ERR_error_string(ERR_get_error(), nullptr));
+  // Unsalted RSA-PSS (salt length 0), as required by the ArFS key derivation.
+  if (EVP_PKEY_CTX_set_rsa_pss_saltlen(ctx.get(), 0) <= 0)
+    throw std::runtime_error(
+        std::string("EVP_PKEY_CTX_set_rsa_pss_saltlen: ") +
+        ERR_error_string(ERR_get_error(), nullptr));
+
+  // The message is passed directly to EVP_PKEY_sign, which computes the
+  // SHA-256 digest internally. Do NOT hash it here first.
+  size_t outlen = 0;
+  if (EVP_PKEY_sign(ctx.get(), nullptr, &outlen, msg.data(), msg.size()) <= 0)
+    throw std::runtime_error(std::string("EVP_PKEY_sign: ") +
+                             ERR_error_string(ERR_get_error(), nullptr));
+
+  BinaryContainer_t _sig;
+  _sig.resize(outlen);
+
+  if (EVP_PKEY_sign(ctx.get(), _sig.data(), &outlen, msg.data(), msg.size()) <=
+      0)
+    throw std::runtime_error(std::string("EVP_PKEY_sign: ") +
+                             ERR_error_string(ERR_get_error(), nullptr));
+
+  BASE64url::encode(BASE64url::CodingDataType(_sig.begin(), _sig.end()), sig);
+
+  return true;
+}
+
 /**
  * @brief Verifies an RSA-PSS signature over a message.
  *
