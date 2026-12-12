@@ -71,18 +71,6 @@ BinaryContainer_t concat(const BinaryContainer_t &a,
 }
 
 /**
- * @brief Concatenates three byte sequences.
- * @param a first sequence
- * @param b second sequence
- * @param c third sequence
- * @return  the concatenation a || b || c
- */
-BinaryContainer_t concat(const BinaryContainer_t &a, const BinaryContainer_t &b,
-                         const BinaryContainer_t &c) {
-  return concat(concat(a, b), c);
-}
-
-/**
  * @brief Converts a SHA-384 digest into a byte container.
  * @param hash the digest
  * @return     the digest as a byte container

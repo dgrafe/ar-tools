@@ -29,7 +29,6 @@
 #include <openssl/rand.h>
 
 #include "crypto/aesgcm.h"
-#include "crypto/argon2id_v1.h"
 #include "crypto/base64url.h"
 #include "crypto/hkdf.h"
 
@@ -41,12 +40,15 @@ namespace {
 // Derives a 32-byte cache encryption key from a password.
 artools::crypto::HKDF::BinaryContainer_t cacheKey(
     const std::string &password) {
-  // Stretch the password with Argon2id (fixed salt), then HKDF-SHA256.
-  auto stretched = artools::crypto::Argon2idV1::stretch(password, "ar-tools");
+  // HKDF-SHA256 with the password as input key material and a fixed salt and
+  // info string. (Argon2id is not used here because its salt is derived from
+  // an Arweave owner address, which is not available in the cache layer.)
   artools::crypto::HKDF::BinaryContainer_t salt32(32, 0);
   const std::string kInfo = "ar-tools drive state cache v1";
   artools::crypto::HKDF::BinaryContainer_t info(kInfo.begin(), kInfo.end());
-  return artools::crypto::HKDF::derive(stretched, salt32, info, 32);
+  artools::crypto::HKDF::BinaryContainer_t ikm(password.begin(),
+                                               password.end());
+  return artools::crypto::HKDF::derive(ikm, salt32, info, 32);
 }
 
 // Adds a string member to a JSON object.

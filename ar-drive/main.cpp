@@ -534,9 +534,10 @@ artools::arfs::DriveState loadDriveState(
     const artools::wallet::WalletInstance_t &wallet,
     const std::string &gateway, const std::string &driveId,
     const std::string &password) {
-  // Try the cache first.
+  // Try the cache first. A private drive's cache is encrypted with the drive
+  // password, so pass it through when present.
   artools::arfs::DriveStateCache cache;
-  auto cached = cache.load(defaultCachePath(driveId));
+  auto cached = cache.load(defaultCachePath(driveId), password);
   if (!cached.drive.driveId.empty()) return cached;
 
   // No cache: fetch fresh from the gateway. A public drive needs no wallet;
@@ -861,11 +862,15 @@ int cmdSync(const artools::wallet::WalletInstance_t &wallet, char **argv,
   auto reader = makeReader(effectiveWallet(wallet), gateway);
   auto state = reader.readDrive(driveId, password);
 
-  // Persist the updated cache.
+  // Persist the updated cache. A private drive's cache is encrypted with the
+  // drive password so its metadata is not stored in plaintext.
   std::filesystem::create_directories(
       std::filesystem::path(cachePath).parent_path());
   artools::arfs::DriveStateCache cache;
-  cache.save(cachePath, state);
+  if (!state.drive.cipher.empty() && !password.empty())
+    cache.save(cachePath, state, password);
+  else
+    cache.save(cachePath, state);
 
   std::cout << "Synced drive " << driveId << ": " << state.folders.size()
             << " folders, " << state.files.size() << " files" << std::endl;
