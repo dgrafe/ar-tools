@@ -156,9 +156,36 @@ TEST(Protocol_tests, Drives_parseDrives) {
 }
 
 TEST(Protocol_tests, Drives_deduplicateByDriveId) {
-  artools::arfs::Drive old1{"tx-old", "drive-1", "public", "", 1000};
-  artools::arfs::Drive new1{"tx-new", "drive-1", "public", "", 2000};
-  artools::arfs::Drive other{"tx-other", "drive-2", "private", "", 1500};
+  artools::arfs::Drive old1{.txId = "tx-old",
+                            .driveId = "drive-1",
+                            .privacy = "public",
+                            .name = "",
+                            .timestamp = 1000,
+                            .cipher = "",
+                            .cipherIv = "",
+                            .signatureType = "",
+                            .driveAuthMode = "",
+                            .driveKeyDerivation = ""};
+  artools::arfs::Drive new1{.txId = "tx-new",
+                            .driveId = "drive-1",
+                            .privacy = "public",
+                            .name = "",
+                            .timestamp = 2000,
+                            .cipher = "",
+                            .cipherIv = "",
+                            .signatureType = "",
+                            .driveAuthMode = "",
+                            .driveKeyDerivation = ""};
+  artools::arfs::Drive other{.txId = "tx-other",
+                             .driveId = "drive-2",
+                             .privacy = "private",
+                             .name = "",
+                             .timestamp = 1500,
+                             .cipher = "",
+                             .cipherIv = "",
+                             .signatureType = "",
+                             .driveAuthMode = "",
+                             .driveKeyDerivation = ""};
 
   auto dedup = artools::arfs::Drives::deduplicateByDriveId({old1, new1, other});
   ASSERT_EQ(dedup.size(), 2u);

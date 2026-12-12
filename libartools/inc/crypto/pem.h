@@ -57,6 +57,9 @@ public:
   // initialize from jwk
   PEM(const JWK &jwkInstance);
 
+  // Wipes the private key material before the EVP_PKEY is released.
+  ~PEM();
+
   bool exportAsFile(const std::string &pathToPEM);
 
   BinaryContainer_t get_e() const;

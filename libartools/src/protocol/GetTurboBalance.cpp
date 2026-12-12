@@ -70,7 +70,13 @@ std::uint64_t GetTurboBalance::parseBalance(const std::string &payload) {
       !doc["effectiveBalance"].IsString())
     throw std::runtime_error("GetTurboBalance: invalid balance response");
 
-  return std::stoull(doc["effectiveBalance"].GetString());
+  try {
+    return std::stoull(doc["effectiveBalance"].GetString());
+  } catch (const std::invalid_argument &) {
+    throw std::runtime_error("GetTurboBalance: balance is not a number");
+  } catch (const std::out_of_range &) {
+    throw std::runtime_error("GetTurboBalance: balance out of range");
+  }
 }
 
 } // namespace protocol

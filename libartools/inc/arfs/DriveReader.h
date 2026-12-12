@@ -19,6 +19,7 @@
 
 #include <cstdint>
 #include <map>
+#include <ostream>
 #include <string>
 #include <vector>
 
@@ -240,6 +241,34 @@ public:
                             const std::string &signatureType,
                             const std::string &driveKeyDerivation,
                             const std::string &password);
+
+  /**
+   * @brief Fetches and decrypts a file's data transaction into a stream.
+   *
+   * Like fetchFileData(), but writes the plaintext to the given output stream
+   * instead of returning it as a string. This lets a caller stream a large
+   * file directly to disk (e.g. `download --out`) without holding the whole
+   * file in memory. The decrypted data is written in one pass.
+   *
+   * @param out                 the output stream to write the plaintext to
+   * @param driveId             the drive's UUID
+   * @param fileId              the file's UUID
+   * @param dataTxId            the file's data transaction id
+   * @param cipher              the file's Cipher tag (empty for public files)
+   * @param cipherIv            the file's Cipher-IV tag (empty for public files)
+   * @param signatureType       the drive's Signature-Type tag
+   * @param driveKeyDerivation  the drive's Drive-Key-Derivation tag
+   * @param password            the drive password (for private files)
+   * @throws std::runtime_error if the fetch or decryption fails
+   */
+  void fetchFileDataToStream(std::ostream &out, const std::string &driveId,
+                             const std::string &fileId,
+                             const std::string &dataTxId,
+                             const std::string &cipher,
+                             const std::string &cipherIv,
+                             const std::string &signatureType,
+                             const std::string &driveKeyDerivation,
+                             const std::string &password);
 
   /**
    * @brief Builds the GraphQL query body for all entities of a drive.

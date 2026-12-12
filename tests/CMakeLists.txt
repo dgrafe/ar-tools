@@ -12,4 +12,7 @@ add_custom_command(TARGET ar-test POST_BUILD
           ${CMAKE_CURRENT_SOURCE_DIR}/fixtures
           $<TARGET_FILE_DIR:ar-test>/fixtures)
 
-add_test(ar-test_gtests ar-test)
+# Discover each GoogleTest case as a separate CTest test (#21). This gives
+# per-test reporting and lets CTest run tests in parallel.
+include(GoogleTest)
+gtest_discover_tests(ar-test)

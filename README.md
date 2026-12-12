@@ -668,6 +668,10 @@ The ArFS implementation follows the official ArFS specification:
   the phrase from appearing in the shell history, and disables the terminal
   echo so it does not remain in the scrollback either. Prefer it over passing
   the phrase as a command-line argument, which is visible in the process list.
+- The drive password (`--password`) is likewise visible in the process list
+  and shell history when passed as a command-line argument. Prefer `--password`
+  **without** a value, which prompts interactively with the terminal echo
+  disabled. The same applies to `ar-fuse mount`.
 - `send` checks the wallet balance locally before signing: an amount that
   exceeds the balance plus the transaction fee is rejected without a network
   submission.

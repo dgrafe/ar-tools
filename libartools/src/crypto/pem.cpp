@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <vector>
 
 // O_* constants and mode bits for creating the key file with 0600.
 #ifdef _WIN32
@@ -348,6 +349,31 @@ PEM::PEM(const JWK &jwkInstance) {
       OSSL_PARAM_BLD_to_param(param_bld.get()), OSSL_PARAM_free);
   EVP_PKEY_fromdata(ctx.get(), &key, EVP_PKEY_KEYPAIR, params.get());
   _pkey = PrivateKey_t(key, EVP_PKEY_free);
+}
+
+PEM::~PEM() {
+  // Wipe the private key material before the EVP_PKEY is released. The
+  // private components (d, p, q, dp, dq, qi) are read out and overwritten
+  // with OPENSSL_cleanse so the key does not linger in freed heap memory.
+  if (!_pkey) return;
+  auto wipe = [this](const char *name) {
+    BIGNUM *bn = nullptr;
+    if (EVP_PKEY_get_bn_param(_pkey.get(), name, &bn) == 1 && bn) {
+      int bytes = BN_num_bytes(bn);
+      if (bytes > 0) {
+        std::vector<unsigned char> buf(static_cast<std::size_t>(bytes));
+        BN_bn2bin(bn, buf.data());
+        OPENSSL_cleanse(buf.data(), buf.size());
+      }
+      BN_clear_free(bn);
+    }
+  };
+  wipe(OSSL_PKEY_PARAM_RSA_D);
+  wipe(OSSL_PKEY_PARAM_RSA_FACTOR1);
+  wipe(OSSL_PKEY_PARAM_RSA_FACTOR2);
+  wipe(OSSL_PKEY_PARAM_RSA_EXPONENT1);
+  wipe(OSSL_PKEY_PARAM_RSA_EXPONENT2);
+  wipe(OSSL_PKEY_PARAM_RSA_COEFFICIENT1);
 }
 
 /**

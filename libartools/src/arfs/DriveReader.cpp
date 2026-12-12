@@ -44,19 +44,6 @@ namespace arfs {
 
 namespace {
 
-// Helper to read a tag value from a rapidjson tag array.
-std::string findTag(const rapidjson::Value &tags, const char *name) {
-  if (!tags.IsArray()) return "";
-  for (auto &tag : tags.GetArray()) {
-    if (tag.IsObject() && tag.HasMember("name") && tag["name"].IsString() &&
-        std::string(tag["name"].GetString()) == name &&
-        tag.HasMember("value") && tag["value"].IsString()) {
-      return tag["value"].GetString();
-    }
-  }
-  return "";
-}
-
 // Converts a UUID string into its 16 raw bytes (ArFS `uuid.parse()`).
 std::vector<std::uint8_t> uuidToBytes(const std::string &uuid) {
   return UUID::toBytes(uuid);
@@ -135,8 +122,8 @@ std::string fetchTxData(const std::string &host, const std::string &port,
     if (status >= 300 && status < 400) {
       std::string loc = extractLocation(response);
       if (loc.empty()) break;
-      // The location may be a full URL ("https://host/path"), a
-      // protocol-relative URL ("//host/path"), or a path ("/path").
+      // The location may be a full URL ("https://host:port/path"), a
+      // protocol-relative URL ("//host:port/path"), or a path ("/path").
       std::string rest = loc;
       auto schemeEnd = loc.find("://");
       if (schemeEnd != std::string::npos) {
@@ -146,11 +133,21 @@ std::string fetchTxData(const std::string &host, const std::string &port,
       }
       if (!rest.empty() && rest[0] != '/') {
         auto pathStart = rest.find('/');
-        if (pathStart == std::string::npos) {
-          curHost = rest;
+        std::string authority =
+            pathStart == std::string::npos ? rest : rest.substr(0, pathStart);
+        if (pathStart != std::string::npos) path = rest.substr(pathStart);
+        // Split the authority into host[:port]. Reset the port when the
+        // redirect target carries its own port; otherwise keep the default.
+        auto colon = authority.rfind(':');
+        if (colon != std::string::npos &&
+            authority.find(']') == std::string::npos) {
+          // host:port (IPv6 literals are bracketed, so a ':' outside '[]' is
+          // a port separator).
+          curHost = authority.substr(0, colon);
+          curPort = authority.substr(colon + 1);
         } else {
-          curHost = rest.substr(0, pathStart);
-          path = rest.substr(pathStart);
+          curHost = authority;
+          curPort = port;  // reset to the caller's default port
         }
       } else {
         if (!rest.empty()) path = rest;
@@ -626,18 +623,7 @@ artools::crypto::HKDF::BinaryContainer_t DriveReader::deriveLegacyDriveKey(
   // 2. Derive the version 2 drive key. The wallet signs the signing key
   //    "drive" || driveIdBytes with a version 2 signature, then HKDF-SHA256
   //    with the password.
-  artools::crypto::PEM::BinaryContainer_t signingKey;
-  const std::string kDrivePrefix = "drive";
-  signingKey.insert(signingKey.end(), kDrivePrefix.begin(), kDrivePrefix.end());
-  auto driveIdBytes = uuidToBytes(driveId);
-  signingKey.insert(signingKey.end(), driveIdBytes.begin(), driveIdBytes.end());
-
-  std::string v2Signature;
-  auto owner = _wallet.get_n();
-  auto digest = ANS104::getSignatureData(
-      "1", owner, {}, {}, {{"Action", "Drive-Signature-V2"}}, signingKey);
-  if (!_wallet.signRaw(digest, v2Signature))
-    throw std::runtime_error("DriveReader: wallet signing failed");
+  std::string v2Signature = signDriveKey(_wallet, driveId, tags::kSignatureType2);
 
   artools::crypto::BASE64url::CodingDataType v2SigBytes;
   artools::crypto::BASE64url::decode(v2Signature, v2SigBytes);
@@ -946,6 +932,20 @@ std::string DriveReader::fetchFileData(const std::string &driveId,
   }
 
   throw std::runtime_error("DriveReader: file decryption failed");
+}
+
+void DriveReader::fetchFileDataToStream(
+    std::ostream &out, const std::string &driveId, const std::string &fileId,
+    const std::string &dataTxId, const std::string &cipher,
+    const std::string &cipherIv, const std::string &signatureType,
+    const std::string &driveKeyDerivation, const std::string &password) {
+  // Fetch and decrypt the file data, then write it to the stream in one pass.
+  // The plaintext is produced by fetchFileData(); writing it directly to the
+  // caller's stream avoids holding a second copy in the caller's memory.
+  std::string data = fetchFileData(driveId, fileId, dataTxId, cipher, cipherIv,
+                                   signatureType, driveKeyDerivation, password);
+  out.write(data.data(), static_cast<std::streamsize>(data.size()));
+  if (!out) throw std::runtime_error("DriveReader: write to stream failed");
 }
 
 DriveState DriveReader::readDrive(SnapshotCache *cache,

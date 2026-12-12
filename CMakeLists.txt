@@ -4,15 +4,52 @@ project(ar-tools VERSION 0.1.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# --- Compiler warnings & tooling (#20) --------------------------------------
+# Export the compile commands so IDEs and tools (clangd, etc.) can use them.
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# Enable a consistent set of warnings across all targets.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  add_compile_options(-Wall -Wextra)
+  # -Werror is opt-in via -DARTOOLS_WERROR=ON (default OFF) so the project
+  # still builds with older compilers that may warn on newer constructs.
+  option(ARTOOLS_WERROR "Treat compiler warnings as errors" OFF)
+  if(ARTOOLS_WERROR)
+    add_compile_options(-Werror)
+  endif()
+endif()
+
 # --- Dependencies -----------------------------------------------------------
 find_package(OpenSSL REQUIRED)
 find_package(GTest REQUIRED)
 
-# FUSE3 for the ar-fuse filesystem (optional; only built if available).
-find_path(FUSE3_INCLUDE_DIR fuse3/fuse.h)
-find_library(FUSE3_LIBRARY fuse3)
-if(FUSE3_INCLUDE_DIR AND FUSE3_LIBRARY)
-  set(FUSE3_FOUND TRUE)
+# Argon2 for the ArFS argon2id-v1 drive key derivation (#18). Prefer a system
+# package via pkg-config, then find_library, then FetchContent.
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+  pkg_check_modules(ARGON2 QUIET libargon2)
+endif()
+if(NOT ARGON2_FOUND)
+  find_library(ARGON2_LIBRARY NAMES argon2)
+  if(ARGON2_LIBRARY)
+    set(ARGON2_FOUND TRUE)
+  endif()
+endif()
+if(NOT ARGON2_FOUND)
+  message(FATAL_ERROR "libargon2 not found. Install libargon2-dev (or argon2).")
+endif()
+
+# FUSE3 for the ar-fuse filesystem (optional; only built if available) (#23).
+# Prefer pkg-config, then fall back to find_path/find_library.
+if(PkgConfig_FOUND)
+  pkg_check_modules(FUSE3 QUIET fuse3)
+endif()
+if(NOT FUSE3_FOUND)
+  find_path(FUSE3_INCLUDE_DIR fuse3/fuse.h)
+  find_library(FUSE3_LIBRARY fuse3)
+  if(FUSE3_INCLUDE_DIR AND FUSE3_LIBRARY)
+    set(FUSE3_FOUND TRUE)
+  endif()
 endif()
 
 # rapidjson is a header-only library. Prefer a system package; fall back to
@@ -73,11 +110,18 @@ set(ARTOOLS_SOURCES
     libartools/src/protocol/Transaction.cpp)
 
 add_library(artools SHARED ${ARTOOLS_SOURCES})
+# ABI versioning (#17): the library carries the project version and a
+# SOVERSION so incompatible changes bump the soname.
+set_target_properties(artools PROPERTIES
+  VERSION ${PROJECT_VERSION}
+  SOVERSION ${PROJECT_VERSION_MAJOR})
 target_include_directories(artools
   PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/libartools/inc>
-    $<INSTALL_INTERFACE:include>
-    ${RAPIDJSON_INCLUDE_DIR})
+    $<INSTALL_INTERFACE:include>)
+# rapidjson is header-only and only used internally by the library sources, so
+# its include directory is PRIVATE (#19).
+target_include_directories(artools PRIVATE ${RAPIDJSON_INCLUDE_DIR})
 # Expose the project version to the library sources (e.g. for the User-Agent).
 target_compile_definitions(artools
   PUBLIC
@@ -87,8 +131,13 @@ target_compile_definitions(artools
 target_link_libraries(artools
   PUBLIC
     OpenSSL::Crypto
-    OpenSSL::SSL
-    argon2)
+    OpenSSL::SSL)
+# Argon2 is linked via the resolved library (#18).
+if(ARGON2_LIBRARY)
+  target_link_libraries(artools PRIVATE ${ARGON2_LIBRARY})
+else()
+  target_link_libraries(artools PRIVATE ${ARGON2_LINK_LIBRARIES})
+endif()
 
 # --- Executable --------------------------------------------------------------
 add_executable(ar-wallet ar-wallet/main.cpp)
@@ -100,8 +149,19 @@ target_link_libraries(ar-drive PRIVATE artools)
 # ar-fuse: FUSE filesystem for ArFS drives (only built when FUSE3 is present).
 if(FUSE3_FOUND)
   add_executable(ar-fuse ar-fuse/main.cpp)
-  target_include_directories(ar-fuse PRIVATE ${FUSE3_INCLUDE_DIR})
-  target_link_libraries(ar-fuse PRIVATE artools ${FUSE3_LIBRARY})
+  if(FUSE3_INCLUDE_DIRS)
+    target_include_directories(ar-fuse PRIVATE ${FUSE3_INCLUDE_DIRS})
+  else()
+    target_include_directories(ar-fuse PRIVATE ${FUSE3_INCLUDE_DIR})
+  endif()
+  if(FUSE3_LIBRARIES)
+    target_link_libraries(ar-fuse PRIVATE artools ${FUSE3_LIBRARIES})
+  else()
+    target_link_libraries(ar-fuse PRIVATE artools ${FUSE3_LIBRARY})
+  endif()
+  if(FUSE3_CFLAGS_OTHER)
+    target_compile_options(ar-fuse PRIVATE ${FUSE3_CFLAGS_OTHER})
+  endif()
 endif()
 
 # --- Tests -------------------------------------------------------------------

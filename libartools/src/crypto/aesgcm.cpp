@@ -24,6 +24,54 @@
 namespace artools {
 namespace crypto {
 
+AESGCM::BinaryContainer_t AESGCM::encrypt(
+    const BinaryContainer_t &key, const BinaryContainer_t &iv,
+    const BinaryContainer_t &plaintext) {
+  if (key.size() != 32)
+    throw std::runtime_error("AESGCM: AES key must be 32 bytes");
+  if (iv.size() != kIvLength)
+    throw std::runtime_error("AESGCM: GCM IV must be 12 bytes");
+
+  EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+  if (ctx == nullptr)
+    throw std::runtime_error("AESGCM: cipher context creation failed");
+
+  BinaryContainer_t out;
+  bool ok = false;
+  do {
+    if (EVP_EncryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) !=
+        1)
+      break;
+    if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, iv.size(), nullptr) !=
+        1)
+      break;
+    if (EVP_EncryptInit_ex(ctx, nullptr, nullptr, key.data(), iv.data()) != 1)
+      break;
+
+    // Encrypt the plaintext.
+    out.resize(plaintext.size() + kTagLength);
+    int outLen = 0;
+    if (EVP_EncryptUpdate(ctx, out.data(), &outLen, plaintext.data(),
+                          plaintext.size()) != 1)
+      break;
+    int finalLen = 0;
+    if (EVP_EncryptFinal_ex(ctx, out.data() + outLen, &finalLen) != 1) break;
+    out.resize(outLen + finalLen);
+
+    // Append the authentication tag.
+    if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, kTagLength,
+                            out.data() + outLen + finalLen) != 1)
+      break;
+    out.resize(outLen + finalLen + kTagLength);
+    ok = true;
+  } while (false);
+
+  EVP_CIPHER_CTX_free(ctx);
+  if (!ok) throw std::runtime_error("AESGCM: AES-GCM encryption failed");
+
+  return out;
+}
+
 std::string AESGCM::decrypt(const BinaryContainer_t &key,
                             const BinaryContainer_t &iv,
                             const BinaryContainer_t &ciphertext) {

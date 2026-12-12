@@ -29,10 +29,9 @@
 namespace artools {
 namespace arfs {
 
-std::vector<artools::crypto::HKDF::BinaryContainer_t> deriveDriveKeys(
-    const artools::crypto::PEM &wallet, const std::string &driveId,
-    const std::string &signatureType, const std::string &driveKeyDerivation,
-    const std::string &password) {
+std::string signDriveKey(const artools::crypto::PEM &wallet,
+                         const std::string &driveId,
+                         const std::string &signatureType) {
   // 1. Build the signing key: "drive" || driveIdBytes.
   artools::crypto::PEM::BinaryContainer_t signingKey;
   const std::string kDrivePrefix = "drive";
@@ -52,6 +51,15 @@ std::vector<artools::crypto::HKDF::BinaryContainer_t> deriveDriveKeys(
     if (!wallet.signRaw(signingKey, signature))
       throw std::runtime_error("DriveKey: wallet signing failed");
   }
+  return signature;
+}
+
+std::vector<artools::crypto::HKDF::BinaryContainer_t> deriveDriveKeys(
+    const artools::crypto::PEM &wallet, const std::string &driveId,
+    const std::string &signatureType, const std::string &driveKeyDerivation,
+    const std::string &password) {
+  // 1. Sign the drive signing key.
+  std::string signature = signDriveKey(wallet, driveId, signatureType);
 
   // Decode the base64url signature to raw bytes.
   artools::crypto::BASE64url::CodingDataType sigBytes;

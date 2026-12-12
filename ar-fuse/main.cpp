@@ -362,6 +362,9 @@ int opRead(const char *path, char *buf, std::size_t size, off_t offset,
   if (fileId.empty()) return -EISDIR;
 
   // Fetch the file data lazily (once) and cache it in the buffer directory.
+  // The mutex is held across the whole fetch so concurrent reads of the same
+  // file do not fetch it multiple times. A file is considered cached once its
+  // fileCache entry exists, even if the file is empty (0 bytes).
   std::string data;
   {
     std::lock_guard<std::mutex> lock(c->mutex);
@@ -373,24 +376,46 @@ int opRead(const char *path, char *buf, std::size_t size, off_t offset,
         std::string cached((std::istreambuf_iterator<char>(in)),
                            std::istreambuf_iterator<char>());
         data = std::move(cached);
+      } else {
+        // The cache entry exists but the buffer file is missing (e.g. deleted
+        // externally). Treat it as an I/O error rather than silently refetching.
+        return -EIO;
       }
-    }
-  }
+    } else {
+      // Not cached yet: fetch from the gateway. Look up the file by id with
+      // find() so a missing id returns -EIO instead of throwing.
+      auto fit = c->state.files.find(fileId);
+      if (fit == c->state.files.end()) return -EIO;
+      const auto &file = fit->second;
 
-  if (data.empty()) {
-    // Not cached yet: fetch from the gateway.
-    const auto &file = c->state.files.at(fileId);
-    data = c->reader->fetchFileData(
-        c->driveId, fileId, file.dataTxId, file.cipher, file.cipherIv,
-        c->signatureType, c->driveKeyDerivation, c->password);
-
-    // Write to the buffer directory.
-    std::lock_guard<std::mutex> lock(c->mutex);
-    std::filesystem::create_directories(c->bufferDir);
-    std::ofstream out(bufferPath(c, fileId), std::ios::binary);
-    if (out) {
-      out.write(data.data(), static_cast<std::streamsize>(data.size()));
+      // Write to the buffer directory with owner-only permissions (0600):
+      // private file data is plaintext on disk. Stream the decrypted data
+      // directly to the buffer file so a large file is not held in memory
+      // twice.
+      std::filesystem::create_directories(c->bufferDir);
+      std::ofstream out(bufferPath(c, fileId),
+                        std::ios::binary | std::ios::trunc);
+      if (!out) return -EIO;
+      try {
+        c->reader->fetchFileDataToStream(
+            out, c->driveId, fileId, file.dataTxId, file.cipher, file.cipherIv,
+            c->signatureType, c->driveKeyDerivation, c->password);
+      } catch (const std::exception &) {
+        return -EIO;
+      }
+      out.close();
+      std::filesystem::permissions(
+          bufferPath(c, fileId),
+          std::filesystem::perms::owner_read |
+              std::filesystem::perms::owner_write,
+          std::filesystem::perm_options::replace);
       c->fileCache[fileId] = bufferPath(c, fileId).string();
+
+      // Read the freshly-written buffer file into memory to serve the range.
+      std::ifstream in(bufferPath(c, fileId), std::ios::binary);
+      if (!in) return -EIO;
+      data.assign((std::istreambuf_iterator<char>(in)),
+                  std::istreambuf_iterator<char>());
     }
   }
 

@@ -41,6 +41,22 @@ public:
   static constexpr std::size_t kTagLength = 16;
 
   /**
+   * @brief Encrypts a plaintext with AES-256-GCM.
+   *
+   * The 16-byte authentication tag is appended to the ciphertext (as in the
+   * ArFS data layout).
+   *
+   * @param key       the 32-byte AES key
+   * @param iv        the 12-byte GCM IV
+   * @param plaintext the plaintext bytes
+   * @return          the ciphertext with the tag appended
+   * @throws std::runtime_error if encryption fails
+   */
+  static BinaryContainer_t encrypt(const BinaryContainer_t &key,
+                                   const BinaryContainer_t &iv,
+                                   const BinaryContainer_t &plaintext);
+
+  /**
    * @brief Decrypts an AES-256-GCM ciphertext.
    *
    * The 16-byte authentication tag must be appended to the ciphertext (as in

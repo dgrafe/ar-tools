@@ -59,5 +59,27 @@ std::vector<artools::crypto::HKDF::BinaryContainer_t> deriveDriveKeys(
     const std::string &signatureType, const std::string &driveKeyDerivation,
     const std::string &password);
 
+/**
+ * @brief Signs the ArFS drive signing key with the wallet.
+ *
+ * Builds the signing key "drive" || driveIdBytes and signs it with the
+ * wallet's private key. The signature scheme depends on the Signature-Type:
+ *   - "1" (or absent): SHA-256 hash then unsalted RSA-PSS (PEM::signRaw).
+ *   - "2": an ANS-104 DataItem deep-hash of the signing key, signed with
+ *     unsalted RSA-PSS.
+ *
+ * Extracted so both deriveDriveKeys() and the v0.15 upgrade path
+ * (DriveReader::deriveLegacyDriveKey) share the same signing logic.
+ *
+ * @param wallet        the owning wallet
+ * @param driveId       the drive's UUID
+ * @param signatureType the drive's Signature-Type tag ("1" or "2")
+ * @return              the base64url-encoded signature
+ * @throws std::runtime_error if signing fails
+ */
+std::string signDriveKey(const artools::crypto::PEM &wallet,
+                         const std::string &driveId,
+                         const std::string &signatureType);
+
 } // namespace arfs
 } // namespace artools

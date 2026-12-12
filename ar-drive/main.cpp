@@ -764,31 +764,32 @@ int cmdDownload(const artools::wallet::WalletInstance_t &wallet, char **argv,
   // effective wallet (falling back to the default PEM) so a private file can
   // be decrypted even when no wallet option was given.
   auto reader = makeReader(effectiveWallet(wallet), gateway);
-  std::string data = reader.fetchFileData(
-      driveId, fileId, file.dataTxId, file.cipher, file.cipherIv,
-      state.drive.signatureType, state.drive.driveKeyDerivation, password);
 
   if (toStdout) {
-    // Write the raw data to stdout so it can be piped or redirected. The
+    // Stream the raw data to stdout so it can be piped or redirected. The
     // status message goes to stderr so it does not corrupt the data stream.
-    std::cout.write(data.data(), static_cast<std::streamsize>(data.size()));
-    if (!std::cout)
-      throw std::runtime_error("write to stdout failed");
-    std::cerr << "Downloaded " << file.name << " (" << data.size()
-              << " bytes) to stdout" << std::endl;
+    reader.fetchFileDataToStream(
+        std::cout, driveId, fileId, file.dataTxId, file.cipher, file.cipherIv,
+        state.drive.signatureType, state.drive.driveKeyDerivation, password);
+    if (!std::cout) throw std::runtime_error("write to stdout failed");
+    std::cerr << "Downloaded " << file.name << " to stdout" << std::endl;
     return 0;
   }
 
   // Resolve the output path: --out, or the file name.
   std::string path = outPath.empty() ? file.name : outPath;
 
+  // Stream the decrypted data directly to the output file, so a large file is
+  // not held in memory twice.
   std::ofstream out(path, std::ios::binary);
   if (!out) throw std::runtime_error("cannot open output file: " + path);
-  out.write(data.data(), static_cast<std::streamsize>(data.size()));
+  reader.fetchFileDataToStream(
+      out, driveId, fileId, file.dataTxId, file.cipher, file.cipherIv,
+      state.drive.signatureType, state.drive.driveKeyDerivation, password);
   if (!out) throw std::runtime_error("write failed: " + path);
+  out.close();
 
-  std::cout << "Downloaded " << file.name << " (" << data.size()
-            << " bytes) to " << path << std::endl;
+  std::cout << "Downloaded " << file.name << " to " << path << std::endl;
   return 0;
 }
 

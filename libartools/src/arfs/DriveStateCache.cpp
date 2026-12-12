@@ -17,6 +17,8 @@
 
 #include "arfs/DriveStateCache.h"
 
+#include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <stdexcept>
 
@@ -24,10 +26,28 @@
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 
+#include <openssl/rand.h>
+
+#include "crypto/aesgcm.h"
+#include "crypto/argon2id_v1.h"
+#include "crypto/base64url.h"
+#include "crypto/hkdf.h"
+
 namespace artools {
 namespace arfs {
 
 namespace {
+
+// Derives a 32-byte cache encryption key from a password.
+artools::crypto::HKDF::BinaryContainer_t cacheKey(
+    const std::string &password) {
+  // Stretch the password with Argon2id (fixed salt), then HKDF-SHA256.
+  auto stretched = artools::crypto::Argon2idV1::stretch(password, "ar-tools");
+  artools::crypto::HKDF::BinaryContainer_t salt32(32, 0);
+  const std::string kInfo = "ar-tools drive state cache v1";
+  artools::crypto::HKDF::BinaryContainer_t info(kInfo.begin(), kInfo.end());
+  return artools::crypto::HKDF::derive(stretched, salt32, info, 32);
+}
 
 // Adds a string member to a JSON object.
 void addString(rapidjson::Document &doc, rapidjson::Value &obj,
@@ -236,18 +256,94 @@ DriveState DriveStateCache::fromJson(const std::string &json) {
 }
 
 void DriveStateCache::save(const std::string &path, const DriveState &state) {
-  std::ofstream out(path, std::ios::binary);
-  if (!out) throw std::runtime_error("DriveStateCache: cannot open file: " + path);
-  out << toJson(state);
-  if (!out) throw std::runtime_error("DriveStateCache: write failed: " + path);
+  save(path, state, "");
+}
+
+void DriveStateCache::save(const std::string &path, const DriveState &state,
+                           const std::string &password) {
+  // Serialize the state. When a password is given, encrypt the JSON with
+  // AES-256-GCM so private drive metadata is not stored in plaintext.
+  std::string json = toJson(state);
+  std::string payload = json;
+  if (!password.empty()) {
+    auto key = cacheKey(password);
+    // Use a random 12-byte IV and prepend it to the ciphertext.
+    artools::crypto::AESGCM::BinaryContainer_t iv(12);
+    if (RAND_bytes(iv.data(), static_cast<int>(iv.size())) != 1)
+      throw std::runtime_error("DriveStateCache: RAND_bytes failed");
+    artools::crypto::AESGCM::BinaryContainer_t plain(json.begin(),
+                                                     json.end());
+    auto cipher = artools::crypto::AESGCM::encrypt(key, iv, plain);
+    // Format: IV (12 bytes) || ciphertext || tag (16 bytes).
+    payload.assign(iv.begin(), iv.end());
+    payload.append(cipher.begin(), cipher.end());
+  }
+
+  // Write atomically: write to a temporary file in the same directory, then
+  // rename it over the target. This avoids a partially-written cache file if
+  // the process is interrupted. The cache may hold private drive metadata
+  // (names, ids), so the file is created with owner-only permissions (0600).
+  std::filesystem::path target(path);
+  std::filesystem::path tmp = target;
+  tmp += ".tmp";
+
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out)
+      throw std::runtime_error("DriveStateCache: cannot open file: " +
+                               tmp.string());
+    out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+    if (!out) {
+      out.close();
+      std::remove(tmp.c_str());
+      throw std::runtime_error("DriveStateCache: write failed: " +
+                               tmp.string());
+    }
+    out.close();
+  }
+
+  std::filesystem::permissions(
+      tmp, std::filesystem::perms::owner_read |
+               std::filesystem::perms::owner_write,
+      std::filesystem::perm_options::replace);
+
+  std::error_code ec;
+  std::filesystem::rename(tmp, target, ec);
+  if (ec) {
+    std::remove(tmp.c_str());
+    throw std::runtime_error("DriveStateCache: rename failed: " + path);
+  }
 }
 
 DriveState DriveStateCache::load(const std::string &path) {
+  return load(path, "");
+}
+
+DriveState DriveStateCache::load(const std::string &path,
+                                 const std::string &password) {
   std::ifstream in(path, std::ios::binary);
   if (!in) return DriveState{}; // file does not exist
-  std::string json((std::istreambuf_iterator<char>(in)),
+  std::string data((std::istreambuf_iterator<char>(in)),
                    std::istreambuf_iterator<char>());
-  return fromJson(json);
+
+  if (!password.empty() && data.size() >= 12 + 16) {
+    // Encrypted format: IV (12 bytes) || ciphertext || tag (16 bytes).
+    artools::crypto::AESGCM::BinaryContainer_t iv(data.begin(),
+                                                  data.begin() + 12);
+    artools::crypto::AESGCM::BinaryContainer_t cipher(
+        data.begin() + 12, data.end());
+    try {
+      auto key = cacheKey(password);
+      auto plain = artools::crypto::AESGCM::decrypt(key, iv, cipher);
+      return fromJson(std::string(plain.begin(), plain.end()));
+    } catch (const std::exception &) {
+      // Wrong password or tampered data; return an empty state.
+      return DriveState{};
+    }
+  }
+
+  // Plaintext format.
+  return fromJson(data);
 }
 
 } // namespace arfs

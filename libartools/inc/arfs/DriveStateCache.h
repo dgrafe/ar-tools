@@ -60,6 +60,22 @@ public:
   static void save(const std::string &path, const DriveState &state);
 
   /**
+   * @brief Saves a drive state to a file, encrypted with a password.
+   *
+   * The JSON is encrypted with AES-256-GCM under a key derived from the
+   * password (Argon2id + HKDF-SHA256). This protects the plaintext metadata
+   * of a private drive at rest. The file is written atomically with
+   * owner-only permissions (0600).
+   *
+   * @param path     the file path
+   * @param state    the drive state
+   * @param password the password used to derive the encryption key
+   * @throws std::runtime_error if the file cannot be written
+   */
+  static void save(const std::string &path, const DriveState &state,
+                   const std::string &password);
+
+  /**
    * @brief Loads a drive state from a file.
    *
    * If the file does not exist or is malformed, an empty drive state is
@@ -69,6 +85,20 @@ public:
    * @return     the loaded drive state
    */
   static DriveState load(const std::string &path);
+
+  /**
+   * @brief Loads a drive state from an encrypted file.
+   *
+   * Decrypts the file with a key derived from the password. If the file does
+   * not exist, is malformed, or the password is wrong, an empty drive state
+   * is returned.
+   *
+   * @param path     the file path
+   * @param password the password used to derive the encryption key
+   * @return         the loaded drive state
+   */
+  static DriveState load(const std::string &path,
+                         const std::string &password);
 };
 
 } // namespace arfs
