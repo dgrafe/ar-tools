@@ -383,6 +383,7 @@ ar-drive <command> [global options]
 | `create-drive <name> [--private] [--password <pw>]` | Creates a new drive (public or private) |
 | `create-folder <drive-id> <name> [--parent <folder-id>] [--password <pw>]` | Creates a folder inside a drive |
 | `create-snapshot <drive-id> [--password <pw>]` | Creates a snapshot of a drive |
+| `upload <drive-id> <path> [--parent <folder-id>] [--content-type <type>] [--password <pw>]` | Uploads a file to a drive |
 | `help` | Shows the help |
 | `version` | Shows the version |
 
@@ -396,6 +397,11 @@ Each command provides command-specific help: `ar-drive <command> --help`.
 > drive's snapshot (`~/.ar-tools/cache/<drive-id>.snapshot.json`), which lets
 > later reads seed the state from the snapshot and only fetch the transactions
 > after its `Block-End`.
+>
+> **Important**: `drive-info`, `list-files` and `download` read the cached
+> state. If the drive was changed **outside** `ar-drive` (e.g. from the ArDrive
+> web app, or by another client), run `sync` first to refresh the cache, or the
+> cached state may be stale and newly added files/folders will not be visible.
 
 ### Global Options (Wallet Source)
 
@@ -507,6 +513,15 @@ ar-drive create-folder 0a8f3584-66d6-4f12-be10-95356efd0356 "Sub Folder" \
 
 # Create a snapshot of a drive
 ar-drive create-snapshot 0a8f3584-66d6-4f12-be10-95356efd0356 \
+    --password "pw" --mnemonic "your mnemonic phrase"
+
+# Upload a file to the drive root
+ar-drive upload 0a8f3584-66d6-4f12-be10-95356efd0356 /path/to/file.txt \
+    --password "pw" --mnemonic "your mnemonic phrase"
+
+# Upload a file into a specific folder
+ar-drive upload 0a8f3584-66d6-4f12-be10-95356efd0356 /path/to/photo.jpg \
+    --parent <folder-id> --content-type image/jpeg \
     --password "pw" --mnemonic "your mnemonic phrase"
 ```
 
@@ -644,8 +659,49 @@ fetch the transactions after its `Block-End`, which speeds up reading large
 drives. Only mined transactions (block height > 0) are included in the
 snapshot.
 
+> **Note**: A transaction must be **mined** (confirmed in a block) before it
+> can be included in a snapshot. Uploads are asynchronous — a freshly uploaded
+> file/folder may not be mined yet. To create a complete snapshot, wait for
+> the uploads to be mined (a few minutes), then run `create-snapshot` again.
+> Unmined transactions are skipped and will be picked up on the next read
+> (they are fetched after the snapshot's `Block-End`).
+
 > **Note**: Like `create-drive`/`create-folder`, `create-snapshot` makes live
 > network requests and uploads a real transaction to Turbo.
+
+### Uploading files (`upload`)
+
+The `upload` command uploads a file to a drive. It uploads the file's data as
+a **data transaction**, then uploads the file's metadata (referencing the data
+transaction id) as a **metadata transaction**. For a private drive both are
+encrypted with the file key derived from the drive key and the file id.
+
+```
+ar-drive upload <drive-id> <path> [--parent <folder-id>] [--content-type <type>] [--password <pw>]
+```
+
+| Option | Description |
+|---|---|
+| `<drive-id>` | The drive's UUID |
+| `<path>` | The local file path to upload |
+| `--parent <folder-id>` | The parent folder's UUID; without it, the file is uploaded to the drive root |
+| `--content-type <type>` | The file's MIME type; inferred from the file extension if omitted |
+| `--password <pw>` | The drive password (required for private drives) |
+
+`upload` always needs a wallet (to sign the DataItems). On success it prints
+the new `File-Id`:
+
+```
+Uploaded file 'upload-test.txt' (74fb38d5-e392-4700-a758-be3401137365) [private]
+```
+
+The data transaction carries the file's MIME type as its `Content-Type` tag,
+so the gateway can serve the file correctly at `arweave.net/{data tx id}`. The
+MIME type is inferred from the file extension (via `ArfsWriter::contentTypeForName`)
+or set explicitly with `--content-type`.
+
+> **Note**: After uploading, run `sync` to refresh the drive-state cache so
+> `list-files`/`download` see the new file (they read the cached state).
 
 ### Reading ArFS drives (`arfs::DriveReader`)
 
@@ -833,6 +889,12 @@ mkdir /mnt/ardrive/testdrive/NewFolder
 # Create a nested folder inside an existing folder
 mkdir /mnt/ardrive/testdrive/ExistingFolder/SubFolder
 
+# Upload a file by copying it into the mount (top-level)
+cp /path/to/file.txt /mnt/ardrive/testdrive/file.txt
+
+# Upload a file into a specific folder
+cp /path/to/photo.jpg /mnt/ardrive/testdrive/ExistingFolder/photo.jpg
+
 # Unmount when done
 fusermount3 -u /mnt/ardrive
 ```
@@ -854,6 +916,14 @@ fusermount3 -u /mnt/ardrive
   drive root) and nested folders (inside an existing folder) are supported.
   Creating a folder requires the owning wallet (a public drive has no wallet
   to sign with, so `mkdir` returns `EPERM`).
+- **Copying a file into the mount uploads it**: `cp` (or any write that
+  creates a file) buffers the data and, on close, uploads it via
+  `ArfsWriter::createFile` (a data transaction + a metadata transaction). The
+  new file is then visible in the mount immediately. Only sequential writes
+  from offset 0 are supported — dynamically extending an existing file is not
+  supported. Uploading requires the owning wallet. The file's MIME type is
+  inferred from its extension (`ArfsWriter::contentTypeForName`) and set on
+  the data transaction's `Content-Type` tag.
 - The mount root contains a single directory named after the drive; folders
   and files appear beneath it.
 

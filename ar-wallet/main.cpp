@@ -505,7 +505,17 @@ int cmdTopUpTurbo(const artools::wallet::WalletInstance_t &wallet, char **argv,
   }
 
   // Top up the Turbo balance: send AR to the Turbo address and claim the
-  // credits.
+  // credits. Pre-check the balance before signing: the amount plus the
+  // transaction fee must be covered.
+  artools::protocol::GetPrice price(0, artools::protocol::TopUpTurbo::kTurboAddress);
+  const std::uint64_t fee = price.getPrice();
+  const std::uint64_t balance = wallet->getBalance();
+  if (balance < quantityWinston + fee)
+    throw std::runtime_error(
+        "insufficient balance: " + std::to_string(balance) +
+        " winston available, " + std::to_string(quantityWinston + fee) +
+        " winston required (amount + fee)");
+
   artools::protocol::TopUpTurbo topUp(*wallet, quantityWinston);
   std::cout << "sent " << quantityWinston << " winston to "
             << artools::protocol::TopUpTurbo::kTurboAddress << std::endl;

@@ -72,6 +72,7 @@ void printUsage(const char *prog) {
             << "  create-drive    create a new drive (public or private)\n"
             << "  create-folder   create a folder inside a drive\n"
             << "  create-snapshot create a snapshot of a drive\n"
+            << "  upload          upload a file to a drive\n"
             << "  help            show this help\n"
             << "  version         show the version\n\n"
             << "Global options (select the wallet source):\n"
@@ -1184,6 +1185,97 @@ int cmdCreateSnapshot(const artools::wallet::WalletInstance_t &wallet,
   return 0;
 }
 
+/**
+ * @brief Uploads a file to a drive.
+ *
+ * @param wallet the wallet
+ * @param argv   the argument vector
+ * @param argc   the number of arguments
+ * @param start  index of the first option
+ * @return       0 on success, non-zero on failure
+ */
+int cmdUpload(const artools::wallet::WalletInstance_t &wallet, char **argv,
+              int argc, int start) {
+  if (start >= argc)
+    throw std::runtime_error("upload requires a <drive-id>");
+  std::string driveId = argv[start++];
+  if (start >= argc)
+    throw std::runtime_error("upload requires a <path>");
+  std::string path = argv[start++];
+
+  std::string password, gateway, parentFolderId, contentType;
+  for (int i = start; i < argc; ++i) {
+    std::string opt = argv[i];
+    if (opt == "--parent") {
+      if (i + 1 >= argc)
+        throw std::runtime_error("--parent requires a folder id");
+      parentFolderId = argv[++i];
+    } else if (opt == "--content-type") {
+      if (i + 1 >= argc)
+        throw std::runtime_error("--content-type requires a value");
+      contentType = argv[++i];
+    } else if (opt == "--password") {
+      if (i + 1 < argc && argv[i + 1][0] != '-') {
+        password = argv[++i];
+      } else {
+        std::cout << "Enter drive password: " << std::flush;
+        password = readSecretLine();
+      }
+    } else if (opt == "--gateway") {
+      if (i + 1 >= argc)
+        throw std::runtime_error("--gateway requires a value");
+      gateway = argv[++i];
+    } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
+      if (opt == "--mnemonic") {
+        if (i + 1 < argc && argv[i + 1][0] != '-') ++i;
+      } else {
+        if (i + 1 >= argc)
+          throw std::runtime_error(opt + " requires a file path");
+        ++i;
+      }
+    } else {
+      throw std::runtime_error("unknown option '" + opt + "'");
+    }
+  }
+
+  // upload always needs a wallet (to sign the DataItems).
+  auto effective = effectiveWallet(wallet);
+
+  // Determine whether the drive is private by loading its state.
+  auto state = loadDriveState(effective, gateway, driveId, password);
+  bool isPrivate = (state.drive.privacy == artools::arfs::tags::kPrivacyPrivate);
+
+  // Read the file data from disk.
+  std::ifstream in(path, std::ios::binary);
+  if (!in) throw std::runtime_error("cannot open file: " + path);
+  artools::arfs::ArfsWriter::BinaryContainer_t data(
+      (std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+
+  // The file name is the basename of the path.
+  auto slash = path.find_last_of('/');
+  std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+
+  // Default content type from the file extension.
+  if (contentType.empty())
+    contentType = artools::arfs::ArfsWriter::contentTypeForName(name);
+
+  // Build the writer against the gateway (or the default Turbo endpoint).
+  artools::arfs::ArfsWriter writer;
+  if (!gateway.empty()) {
+    std::string gwHost, gwPort;
+    parseGateway(gateway, gwHost, gwPort);
+    writer = artools::arfs::ArfsWriter(gwHost, gwPort);
+  }
+
+  std::string fileId = writer.createFile(
+      effective->getPEM(), driveId, parentFolderId, name, data, contentType,
+      isPrivate, password);
+
+  std::cout << "Uploaded file '" << name << "' (" << fileId << ")"
+            << (isPrivate ? " [private]" : " [public]") << std::endl;
+  return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1233,6 +1325,8 @@ int main(int argc, char **argv) {
       return cmdCreateFolder(wallet, argv, argc, 2);
     if (command == "create-snapshot")
       return cmdCreateSnapshot(wallet, argv, argc, 2);
+    if (command == "upload")
+      return cmdUpload(wallet, argv, argc, 2);
 
     std::cerr << "Error: unknown command '" << command << "'\n";
     printUsage(argv[0]);

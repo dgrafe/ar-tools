@@ -113,6 +113,45 @@ public:
                              const std::string &host, const std::string &port,
                              const std::string &password);
 
+  /**
+   * @brief Creates a file inside a drive.
+   *
+   * Uploads the file's data as a data transaction, then uploads the file's
+   * metadata (with the data transaction id) as a metadata transaction. For a
+   * private drive both are encrypted with the file key derived from the drive
+   * key and the file id.
+   *
+   * @param wallet         the owning wallet
+   * @param driveId        the drive's UUID
+   * @param parentFolderId the parent folder's UUID (empty for the drive root)
+   * @param name           the file name
+   * @param data           the file's data bytes
+   * @param dataContentType the file's MIME type
+   * @param isPrivate      whether the drive is private
+   * @param password       the drive password (required for private drives)
+   * @return               the new File-Id
+   * @throws std::runtime_error if signing or upload fails
+   */
+  std::string createFile(const artools::crypto::PEM &wallet,
+                         const std::string &driveId,
+                         const std::string &parentFolderId,
+                         const std::string &name,
+                         const BinaryContainer_t &data,
+                         const std::string &dataContentType, bool isPrivate,
+                         const std::string &password);
+
+  /**
+   * @brief Derives a MIME type from a file name's extension.
+   *
+   * Used to set the data transaction's Content-Type tag when uploading a file
+   * without an explicit content type. Falls back to application/octet-stream
+   * for unknown extensions.
+   *
+   * @param name the file name (with extension)
+   * @return     the MIME type
+   */
+  static std::string contentTypeForName(const std::string &name);
+
 private:
   TurboUpload _upload;
 };

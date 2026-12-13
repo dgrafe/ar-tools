@@ -34,6 +34,7 @@
 #include "arfs/UUID.h"
 #include "crypto/aesgcm.h"
 #include "crypto/base64url.h"
+#include "crypto/hkdf.h"
 
 namespace artools {
 namespace arfs {
@@ -337,6 +338,119 @@ std::string ArfsWriter::createSnapshot(const artools::crypto::PEM &wallet,
   _upload.upload(wallet, snapshotBytes, snapshotTags);
 
   return snapshotId;
+}
+
+std::string ArfsWriter::createFile(const artools::crypto::PEM &wallet,
+                                   const std::string &driveId,
+                                   const std::string &parentFolderId,
+                                   const std::string &name,
+                                   const BinaryContainer_t &data,
+                                   const std::string &dataContentType,
+                                   bool isPrivate,
+                                   const std::string &password) {
+  // 1. Generate the File-Id.
+  std::string fileId = UUID::v4();
+
+  // 2. Derive the file key for a private drive:
+  //    F = HKDF-SHA256(driveKey, salt=1 zero byte, info=fileId-16B).
+  artools::crypto::HKDF::BinaryContainer_t fileKey;
+  if (isPrivate) {
+    if (password.empty())
+      throw std::runtime_error("ArfsWriter: private drive needs a password");
+    auto driveKeys = deriveDriveKeys(wallet, driveId, tags::kSignatureType2,
+                                     "", password);
+    if (driveKeys.empty())
+      throw std::runtime_error("ArfsWriter: drive key derivation failed");
+    auto fileIdBytes = UUID::toBytes(fileId);
+    artools::crypto::HKDF::BinaryContainer_t salt1(1, 0);
+    fileKey = artools::crypto::HKDF::derive(driveKeys[0], salt1, fileIdBytes,
+                                            32);
+  }
+
+  // 3. Upload the data transaction first (the metadata references its id).
+  //    The data transaction carries the file's MIME type so the gateway can
+  //    serve it correctly at arweave.net/{data tx id}.
+  std::vector<DataItem::Tag> dataTags = {
+      {tags::kContentType, dataContentType},
+      {tags::kUnixTime, std::to_string(unixTime())},
+  };
+  BinaryContainer_t dataBytes = data;
+  if (isPrivate) {
+    std::string dataIv = randomIv();
+    artools::crypto::BASE64url::CodingDataType ivBytes;
+    artools::crypto::BASE64url::decode(dataIv, ivBytes);
+    dataBytes = artools::crypto::AESGCM::encrypt(fileKey, ivBytes, data);
+    dataTags.push_back({tags::kCipher, tags::kCipherAes256Gcm});
+    dataTags.push_back({tags::kCipherIv, dataIv});
+  }
+  std::string dataTxId = _upload.upload(wallet, dataBytes, dataTags);
+
+  // 4. Build the file metadata JSON.
+  FileEntity file;
+  file.fileId = fileId;
+  file.driveId = driveId;
+  file.parentFolderId = parentFolderId;
+  file.name = name;
+  file.size = data.size();
+  file.lastModifiedDate = unixTime() * 1000;
+  file.dataTxId = dataTxId;
+  file.dataContentType = dataContentType;
+  std::string fileJson = Metadata::fileToJson(file);
+
+  // 5. Prepare the metadata tags.
+  std::vector<DataItem::Tag> fileTags = {
+      {tags::kArfs, tags::kArfsVersion},
+      {tags::kContentType, tags::kContentTypeJson},
+      {tags::kDriveId, driveId},
+      {tags::kEntityType, tags::kEntityFile},
+      {tags::kFileId, fileId},
+      {tags::kUnixTime, std::to_string(unixTime())},
+  };
+  if (!parentFolderId.empty())
+    fileTags.push_back({tags::kParentFolderId, parentFolderId});
+
+  // 6. For a private drive, encrypt the metadata with the file key.
+  std::string fileData = fileJson;
+  if (isPrivate) {
+    std::string fileIv = randomIv();
+    artools::crypto::BASE64url::CodingDataType ivBytes;
+    artools::crypto::BASE64url::decode(fileIv, ivBytes);
+    artools::crypto::AESGCM::BinaryContainer_t plain(fileJson.begin(),
+                                                     fileJson.end());
+    auto cipher = artools::crypto::AESGCM::encrypt(fileKey, ivBytes, plain);
+    fileData.assign(cipher.begin(), cipher.end());
+    fileTags.push_back({tags::kCipher, tags::kCipherAes256Gcm});
+    fileTags.push_back({tags::kCipherIv, fileIv});
+    for (auto &t : fileTags)
+      if (t.first == tags::kContentType) t.second = tags::kContentTypeOctetStream;
+  }
+
+  // 7. Upload the metadata transaction.
+  DataItem::BinaryContainer_t fileDataBytes(fileData.begin(), fileData.end());
+  _upload.upload(wallet, fileDataBytes, fileTags);
+
+  return fileId;
+}
+
+std::string ArfsWriter::contentTypeForName(const std::string &name) {
+  auto dot = name.find_last_of('.');
+  std::string ext = dot == std::string::npos ? "" : name.substr(dot + 1);
+  if (ext == "txt") return "text/plain";
+  if (ext == "json") return "application/json";
+  if (ext == "png") return "image/png";
+  if (ext == "jpg" || ext == "jpeg") return "image/jpeg";
+  if (ext == "gif") return "image/gif";
+  if (ext == "svg") return "image/svg+xml";
+  if (ext == "pdf") return "application/pdf";
+  if (ext == "html" || ext == "htm") return "text/html";
+  if (ext == "css") return "text/css";
+  if (ext == "js") return "application/javascript";
+  if (ext == "xml") return "application/xml";
+  if (ext == "zip") return "application/zip";
+  if (ext == "mp3") return "audio/mpeg";
+  if (ext == "mp4") return "video/mp4";
+  if (ext == "webm") return "video/webm";
+  return "application/octet-stream";
 }
 
 } // namespace arfs

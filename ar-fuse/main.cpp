@@ -162,6 +162,8 @@ struct FuseContext {
   std::mutex mutex;
   // Maps a file id to its cached buffer path (empty if not yet fetched).
   std::map<std::string, std::string> fileCache;
+  // Pending upload data for files being copied in (path -> bytes).
+  std::map<std::string, std::vector<char>> pendingUploads;
 };
 
 // Returns the FuseContext from the FUSE private data.
@@ -246,6 +248,18 @@ int opGetattr(const char *path, struct stat *st, struct fuse_file_info *) {
         st->st_mode = S_IFREG | 0444;
         st->st_nlink = 1;
         st->st_size = static_cast<off_t>(f.size);
+        return 0;
+      }
+    }
+    // A file being copied in (pending upload) is visible as an empty file so
+    // the copy can proceed; it is uploaded on release.
+    {
+      std::lock_guard<std::mutex> lock(c->mutex);
+      if (c->pendingUploads.count(p) > 0) {
+        if (i != parts.size() - 1) return -ENOENT;
+        st->st_mode = S_IFREG | 0644;
+        st->st_nlink = 1;
+        st->st_size = static_cast<off_t>(c->pendingUploads[p].size());
         return 0;
       }
     }
@@ -516,6 +530,131 @@ int opMkdir(const char *path, mode_t) {
   return 0;
 }
 
+// create: called when a file is created (e.g. copied into the mount). We
+// buffer the data and upload it on release. Dynamic extension is not
+// supported: writes must be sequential from offset 0.
+int opCreate(const char *path, mode_t, struct fuse_file_info *) {
+  FuseContext *c = ctx();
+  std::string p = path;
+
+  // A wallet is required to sign the file's DataItems.
+  if (!c->wallet) return -EPERM;
+
+  std::lock_guard<std::mutex> lock(c->mutex);
+  c->pendingUploads[p] = {};
+  return 0;
+}
+
+// write: buffer the data for a file being copied in. Only sequential writes
+// from the current end are supported (no random access / extension).
+int opWrite(const char *path, const char *buf, size_t size, off_t offset,
+            struct fuse_file_info *) {
+  FuseContext *c = ctx();
+  std::string p = path;
+
+  std::lock_guard<std::mutex> lock(c->mutex);
+  auto it = c->pendingUploads.find(p);
+  if (it == c->pendingUploads.end()) return -ENOENT;
+
+  // Reject non-sequential writes (dynamic extension is not supported).
+  if (offset != static_cast<off_t>(it->second.size())) return -EINVAL;
+
+  it->second.insert(it->second.end(), buf, buf + size);
+  return static_cast<int>(size);
+}
+
+// release: called when a file is closed. If data was buffered (a file was
+// copied in), upload it to the drive.
+int opRelease(const char *path, struct fuse_file_info *) {
+  FuseContext *c = ctx();
+  std::string p = path;
+
+  std::vector<char> data;
+  {
+    std::lock_guard<std::mutex> lock(c->mutex);
+    auto it = c->pendingUploads.find(p);
+    if (it == c->pendingUploads.end()) return 0;  // not a copy-in
+    data = std::move(it->second);
+    c->pendingUploads.erase(it);
+  }
+
+  // Nothing was written (e.g. an empty file or a failed copy).
+  if (data.empty()) return 0;
+
+  // Resolve the parent folder id and the file name from the path.
+  std::string rel = p.substr(1);
+  if (rel.empty()) return -EINVAL;
+  std::vector<std::string> parts;
+  std::size_t pos = 0;
+  while (pos < rel.size()) {
+    auto slash = rel.find('/', pos);
+    if (slash == std::string::npos) {
+      parts.push_back(rel.substr(pos));
+      break;
+    }
+    parts.push_back(rel.substr(pos, slash - pos));
+    pos = slash + 1;
+  }
+
+  const std::string &rootName = c->state.drive.name;
+  if (parts.empty() || parts[0] != rootName) return -ENOENT;
+  const std::string &name = parts.back();
+  if (name.empty()) return -EINVAL;
+
+  // Resolve the parent folder id by walking the path up to the second-to-last
+  // component. The parent of a top-level file is the drive root.
+  std::string parentFolderId = c->state.drive.rootFolderId;
+  for (std::size_t i = 1; i + 1 < parts.size(); ++i) {
+    const std::string &folderName = parts[i];
+    bool found = false;
+    for (const auto &[id, f] : c->state.folders) {
+      if (f.parentFolderId == parentFolderId && f.name == folderName) {
+        parentFolderId = id;
+        found = true;
+        break;
+      }
+    }
+    if (!found) return -ENOENT;
+  }
+
+  // Upload the file via the ArFS writer.
+  try {
+    bool isPrivate =
+        (c->state.drive.privacy == artools::arfs::tags::kPrivacyPrivate);
+    artools::arfs::ArfsWriter writer;
+    artools::arfs::ArfsWriter::BinaryContainer_t bytes(data.begin(),
+                                                       data.end());
+    std::string fileId = writer.createFile(
+        *c->wallet, c->driveId, parentFolderId, name, bytes,
+        artools::arfs::ArfsWriter::contentTypeForName(name), isPrivate,
+        c->password);
+
+    // Update the in-memory state so the new file is visible immediately.
+    artools::arfs::FileEntity file;
+    file.fileId = fileId;
+    file.driveId = c->driveId;
+    file.parentFolderId = parentFolderId;
+    file.name = name;
+    file.size = data.size();
+    file.lastModifiedDate =
+        static_cast<std::uint64_t>(std::time(nullptr)) * 1000;
+    file.dataTxId = "";
+    file.dataContentType = "application/octet-stream";
+    file.cipher = isPrivate ? artools::arfs::tags::kCipherAes256Gcm : "";
+    file.unixTime = static_cast<std::uint64_t>(std::time(nullptr));
+    c->state.files[fileId] = std::move(file);
+  } catch (const std::exception &e) {
+    // Report the underlying cause (e.g. insufficient Turbo credits) so the
+    // user knows why the copy failed, and return ENOSPC ("no space left") to
+    // signal that the upload could not be completed.
+    std::cerr << "ar-fuse: upload of '" << name << "' failed: " << e.what()
+              << std::endl;
+    return -ENOSPC;
+  }
+
+  return 0;
+}
+
 // ---------------------------------------------------------------------------
 // FUSE operations table
 // ---------------------------------------------------------------------------
@@ -527,6 +666,9 @@ fuse_operations makeOperations() {
   ops.open = opOpen;
   ops.read = opRead;
   ops.mkdir = opMkdir;
+  ops.create = opCreate;
+  ops.write = opWrite;
+  ops.release = opRelease;
   return ops;
 }
 
