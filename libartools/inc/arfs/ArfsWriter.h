@@ -67,6 +67,52 @@ public:
                           const std::string &name, bool isPrivate,
                           const std::string &password);
 
+  /**
+   * @brief Creates a new folder inside a drive.
+   *
+   * Builds the Folder metadata, encrypts it for a private drive, wraps it in
+   * an ANS-104 DataItem and uploads it to Turbo.
+   *
+   * @param wallet         the owning wallet
+   * @param driveId        the drive's UUID
+   * @param name           the folder name
+   * @param parentFolderId the parent folder's UUID; empty for a top-level
+   *                       folder, which is placed under the drive root
+   * @param rootFolderId   the drive's root folder UUID (used as the parent of
+   *                       a top-level folder)
+   * @param isPrivate      whether the drive is private
+   * @param password       the drive password (required for private drives)
+   * @return               the new Folder-Id
+   * @throws std::runtime_error if signing or upload fails
+   */
+  std::string createFolder(const artools::crypto::PEM &wallet,
+                           const std::string &driveId,
+                           const std::string &name,
+                           const std::string &parentFolderId,
+                           const std::string &rootFolderId, bool isPrivate,
+                           const std::string &password);
+
+  /**
+   * @brief Creates a snapshot of a drive.
+   *
+   * Fetches all of the drive's transactions from the gateway, rolls them up
+   * into a snapshot JSON body (txSnapshots array with each transaction's
+   * gqlNode and jsonMetadata), wraps it in an ANS-104 DataItem and uploads it
+   * to Turbo. For private drives the metadata is base64url-encoded.
+   *
+   * @param wallet   the owning wallet
+   * @param driveId  the drive's UUID
+   * @param host     the gateway hostname
+   * @param port     the gateway port
+   * @param password the drive password (for private drives)
+   * @return         the new Snapshot-Id
+   * @throws std::runtime_error if signing or upload fails
+   */
+  std::string createSnapshot(const artools::crypto::PEM &wallet,
+                             const std::string &driveId,
+                             const std::string &host, const std::string &port,
+                             const std::string &password);
+
 private:
   TurboUpload _upload;
 };

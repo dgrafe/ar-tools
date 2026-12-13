@@ -95,8 +95,8 @@ std::string extractLocation(const DriveReader::BinaryContainer_t &response) {
 
 // Fetches a transaction's data body from the gateway, following redirects.
 // Returns the raw payload (base64url-decoded for private drives).
-std::string fetchTxData(const std::string &host, const std::string &port,
-                        const std::string &txId, bool isPrivate) {
+std::string fetchTxDataRaw(const std::string &host, const std::string &port,
+                           const std::string &txId, bool isPrivate) {
   std::string curHost = host;
   std::string curPort = port;
   std::string path = "/" + txId;
@@ -208,7 +208,8 @@ DriveReader::DriveReader(const artools::crypto::PEM &wallet,
     : _host(host), _port(port), _wallet(wallet), _hasWallet(true) {}
 
 std::string DriveReader::buildQuery(const std::string &driveId,
-                                    const std::string &cursor) {
+                                    const std::string &cursor,
+                                    std::uint64_t minBlock) {
   rapidjson::Document doc;
   doc.SetObject();
   rapidjson::Document::AllocatorType &alloc = doc.GetAllocator();
@@ -216,6 +217,8 @@ std::string DriveReader::buildQuery(const std::string &driveId,
   std::string query =
       "query { transactions(tags: [{ name: \"Drive-Id\", values: [\"" +
       driveId + "\"] }], first: " + std::to_string(kPageSize);
+  if (minBlock > 0)
+    query += ", block: { min: " + std::to_string(minBlock) + " }";
   if (!cursor.empty())
     query += ", after: \"" + cursor + "\"";
   query += ") { edges { cursor node { id owner { address } block { timestamp "
@@ -368,7 +371,7 @@ DriveState DriveReader::buildState(const std::vector<EntityRevision> &revisions,
     std::string metaJson = rev.metadataJson;
     if (metaJson.empty()) {
       try {
-        metaJson = fetchTxData(_host, _port, rev.txId, isPrivate);
+        metaJson = fetchTxDataRaw(_host, _port, rev.txId, isPrivate);
       } catch (const std::exception &) {
         continue; // metadata not resolvable; skip this entity
       }
@@ -447,12 +450,85 @@ DriveState DriveReader::buildState(const std::vector<EntityRevision> &revisions,
     }
   }
 
+  // Top-level folders and files (no Parent-Folder-Id tag) belong to the root
+  // folder. Apply this after the loop so the drive's rootFolderId is known.
+  for (auto &[id, folder] : state.folders) {
+    if (folder.parentFolderId.empty() && id != state.drive.rootFolderId)
+      folder.parentFolderId = state.drive.rootFolderId;
+  }
+  for (auto &[id, file] : state.files) {
+    if (file.parentFolderId.empty())
+      file.parentFolderId = state.drive.rootFolderId;
+  }
+
   return state;
 }
 
 DriveState DriveReader::readDrive(const std::string &driveId,
                                   const std::string &password) {
   return readDrive(nullptr, driveId, password);
+}
+
+std::vector<EntityRevision> DriveReader::fetchAllRevisions(
+    const std::string &driveId) {
+  std::vector<EntityRevision> revisions;
+  std::string cursor;
+  for (;;) {
+    std::string body = buildQuery(driveId, cursor);
+    std::string request =
+        "POST /graphql HTTP/1.1\r\n"
+        "Host: " + _host + "\r\n"
+        "User-Agent: ar-tools/" ARTOOLS_VERSION "\r\n"
+        "Accept: application/json\r\n"
+        "Content-Type: application/json\r\n"
+        "Content-Length: " + std::to_string(body.size()) + "\r\n"
+        "Connection: close\r\n"
+        "\r\n" +
+        body;
+
+    artools::transport::TLSClient client(_host, _port);
+    BinaryContainer_t reqBin(request.begin(), request.end());
+    client.write(reqBin);
+
+    BinaryContainer_t response;
+    client.read(response);
+
+    artools::transport::TLSClient::ensureHttpSuccess(response, "DriveReader");
+
+    std::string payload =
+        artools::transport::TLSClient::extractPayload(response);
+    if (payload.empty())
+      throw std::runtime_error("DriveReader: empty GraphQL response");
+
+    auto page = parseRevisions(payload);
+    revisions.insert(revisions.end(), page.begin(), page.end());
+
+    // Check for a next page via the pageInfo cursor.
+    rapidjson::Document doc;
+    if (doc.Parse(payload.c_str()).HasParseError() || !doc.IsObject() ||
+        !doc.HasMember("data") || !doc["data"].IsObject() ||
+        !doc["data"].HasMember("transactions") ||
+        !doc["data"]["transactions"].IsObject() ||
+        !doc["data"]["transactions"].HasMember("pageInfo") ||
+        !doc["data"]["transactions"]["pageInfo"].IsObject() ||
+        !doc["data"]["transactions"]["pageInfo"].HasMember("hasNextPage") ||
+        !doc["data"]["transactions"]["pageInfo"]["hasNextPage"].IsBool() ||
+        !doc["data"]["transactions"]["pageInfo"]["hasNextPage"].GetBool())
+      break;
+
+    const auto &edges = doc["data"]["transactions"]["edges"];
+    if (!edges.IsArray() || edges.Empty()) break;
+    const auto &lastEdge = edges[edges.Size() - 1];
+    if (!lastEdge.IsObject() || !lastEdge.HasMember("cursor") ||
+        !lastEdge["cursor"].IsString())
+      break;
+    cursor = lastEdge["cursor"].GetString();
+  }
+  return revisions;
+}
+
+std::string DriveReader::fetchTxData(const std::string &txId, bool isPrivate) {
+  return fetchTxDataRaw(_host, _port, txId, isPrivate);
 }
 
 Snapshot DriveReader::fetchSnapshot(const std::string &driveId) {
@@ -524,7 +600,7 @@ Snapshot DriveReader::fetchSnapshot(const std::string &driveId) {
   if (!newest) return Snapshot{};
 
   // Fetch the snapshot's data body and parse it.
-  std::string data = fetchTxData(_host, _port, newest->txId, false);
+  std::string data = fetchTxDataRaw(_host, _port, newest->txId, false);
   Snapshot snap = SnapshotParser::parse(data);
   snap.snapshotId = Tags::get(newest->tags, tags::kSnapshotId);
   snap.driveId = driveId;
@@ -606,7 +682,7 @@ DriveSignatureEntity DriveReader::readDriveSignature(
   if (!newest) return DriveSignatureEntity{};
 
   // Fetch the encrypted signature data (base64url-decoded).
-  std::string data = fetchTxData(_host, _port, newest->txId, true);
+  std::string data = fetchTxDataRaw(_host, _port, newest->txId, true);
 
   DriveSignatureEntity sig;
   sig.driveId = driveId;
@@ -759,7 +835,7 @@ DriveReader::loadDriveKeyRing(const std::string &driveId,
       auto k = DriveKeyVersions::deriveKey(password, ownerAddress, sigBytes,
                                            driveId, driveKeyId);
       // Fetch and decrypt the record.
-      std::string data = fetchTxData(_host, _port, rev.txId, true);
+      std::string data = fetchTxDataRaw(_host, _port, rev.txId, true);
       artools::crypto::HKDF::BinaryContainer_t dataBytes(data.begin(),
                                                          data.end());
       auto record = DriveKeyVersions::decryptRecord(k, cipherIv, driveId,
@@ -866,7 +942,7 @@ std::string DriveReader::fetchFileData(const std::string &driveId,
                                        const std::string &password) {
   // Fetch the raw data transaction bytes.
   bool isPrivate = !cipher.empty();
-  std::string data = fetchTxData(_host, _port, dataTxId, isPrivate);
+  std::string data = fetchTxDataRaw(_host, _port, dataTxId, isPrivate);
 
   // Public files are returned as-is.
   if (!isPrivate) return data;
@@ -975,7 +1051,7 @@ DriveState DriveReader::readDrive(SnapshotCache *cache,
   std::uint64_t minBlock = cached ? cached->blockEnd + 1 : 0;
 
   for (;;) {
-    std::string body = buildQuery(driveId, cursor);
+    std::string body = buildQuery(driveId, cursor, minBlock);
     std::string request =
         "POST /graphql HTTP/1.1\r\n"
         "Host: " + _host + "\r\n"

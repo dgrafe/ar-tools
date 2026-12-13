@@ -381,6 +381,8 @@ ar-drive <command> [global options]
 | `download <drive-id\|drive-name> <file-id\|file-name> [--password <pw>] [--out <path>\|--stdout]` | Downloads a file's data |
 | `sync <drive-id\|drive-name> [--password <pw>] [--cache <path>]` | Syncs a drive's state to a local cache |
 | `create-drive <name> [--private] [--password <pw>]` | Creates a new drive (public or private) |
+| `create-folder <drive-id> <name> [--parent <folder-id>] [--password <pw>]` | Creates a folder inside a drive |
+| `create-snapshot <drive-id> [--password <pw>]` | Creates a snapshot of a drive |
 | `help` | Shows the help |
 | `version` | Shows the version |
 
@@ -494,6 +496,18 @@ ar-drive create-drive "My New Drive" --mnemonic "your mnemonic phrase"
 # Create a new private (encrypted) drive
 ar-drive create-drive "My Private Drive" --private \
     --password "drive-password" --mnemonic "your mnemonic phrase"
+
+# Create a top-level folder inside a drive
+ar-drive create-folder 0a8f3584-66d6-4f12-be10-95356efd0356 "My Folder" \
+    --password "pw" --mnemonic "your mnemonic phrase"
+
+# Create a nested folder inside an existing folder
+ar-drive create-folder 0a8f3584-66d6-4f12-be10-95356efd0356 "Sub Folder" \
+    --parent <parent-folder-id> --password "pw" --mnemonic "your mnemonic phrase"
+
+# Create a snapshot of a drive
+ar-drive create-snapshot 0a8f3584-66d6-4f12-be10-95356efd0356 \
+    --password "pw" --mnemonic "your mnemonic phrase"
 ```
 
 After a `sync`, subsequent `drive-info`, `list-files` and `download` calls for
@@ -572,6 +586,66 @@ Created drive 'My Private Drive' (5fe3137e-1a88-48f9-86ba-d201e52d3f26) [private
 > **Note**: `create-drive` makes live network requests and uploads real
 > transactions to Turbo. Small uploads (≤ 105 KiB) are free under Turbo's
 > free-tier allowance; larger ones consume Turbo credits.
+
+### Creating folders (`create-folder`)
+
+The `create-folder` command creates a new folder inside a drive. It builds
+the Folder metadata, wraps it in an ANS-104 DataItem and uploads it to Turbo.
+A **private** drive's folder metadata is encrypted with **AES-256-GCM** under
+the drive key.
+
+```
+ar-drive create-folder <drive-id> <name> [--parent <folder-id>] [--password <pw>]
+```
+
+| Option | Description |
+|---|---|
+| `<drive-id>` | The drive's UUID |
+| `<name>` | The folder name |
+| `--parent <folder-id>` | The parent folder's UUID; without it, the folder is created at the drive root |
+| `--password <pw>` | The drive password (required for private drives) |
+
+`create-folder` always needs a wallet (to sign the DataItems). On success it
+prints the new `Folder-Id`:
+
+```
+Created folder 'My Folder' (329b42e1-8dca-40cf-8a47-6e347daf9894) [private]
+```
+
+> **Note**: Like `create-drive`, `create-folder` makes live network requests
+> and uploads a real transaction to Turbo.
+
+### Creating snapshots (`create-snapshot`)
+
+The `create-snapshot` command creates an ArFS snapshot of a drive. It fetches
+all of the drive's transactions from the gateway, rolls them up into a
+snapshot JSON body (`txSnapshots` array with each transaction's `gqlNode` and
+`jsonMetadata`), wraps it in an ANS-104 DataItem and uploads it to Turbo. For
+private drives the metadata is base64url-encoded.
+
+```
+ar-drive create-snapshot <drive-id> [--password <pw>]
+```
+
+| Option | Description |
+|---|---|
+| `<drive-id>` | The drive's UUID |
+| `--password <pw>` | The drive password (required for private drives) |
+
+`create-snapshot` always needs a wallet (to sign the DataItems). On success it
+prints the new `Snapshot-Id`:
+
+```
+Created snapshot 'bea78536-b3a9-448b-9b50-7f8351e64c57' for drive 5fe3137e-1a88-48f9-86ba-d201e52d3f26
+```
+
+A snapshot lets later reads seed the drive's state from the snapshot and only
+fetch the transactions after its `Block-End`, which speeds up reading large
+drives. Only mined transactions (block height > 0) are included in the
+snapshot.
+
+> **Note**: Like `create-drive`/`create-folder`, `create-snapshot` makes live
+> network requests and uploads a real transaction to Turbo.
 
 ### Reading ArFS drives (`arfs::DriveReader`)
 
@@ -753,6 +827,12 @@ ar-fuse mount "My Drive" /mnt/ardrive --jwk wallet.json --password "pw" \
 ls /mnt/ardrive/testdrive/
 cat /mnt/ardrive/testdrive/lorem.txt
 
+# Create a top-level folder (mkdir)
+mkdir /mnt/ardrive/testdrive/NewFolder
+
+# Create a nested folder inside an existing folder
+mkdir /mnt/ardrive/testdrive/ExistingFolder/SubFolder
+
 # Unmount when done
 fusermount3 -u /mnt/ardrive
 ```
@@ -768,6 +848,12 @@ fusermount3 -u /mnt/ardrive
   downloaded from the gateway and written to a local **buffer directory**
   (default `~/.ar-tools/fuse/<drive-id>/`). Subsequent reads are served from
   the buffer without network access.
+- **`mkdir` creates folders** on the drive: it calls `ArfsWriter::createFolder`
+  to upload a new Folder entity to Turbo, then updates the in-memory state so
+  the new folder is visible immediately. Both top-level folders (under the
+  drive root) and nested folders (inside an existing folder) are supported.
+  Creating a folder requires the owning wallet (a public drive has no wallet
+  to sign with, so `mkdir` returns `EPERM`).
 - The mount root contains a single directory named after the drive; folders
   and files appear beneath it.
 

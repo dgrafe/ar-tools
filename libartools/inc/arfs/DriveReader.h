@@ -278,10 +278,13 @@ public:
    *
    * @param driveId the drive's UUID
    * @param cursor  pagination cursor, or empty for the first page
+   * @param minBlock optional minimum block height; when > 0, only
+   *                 transactions at or above this height are requested
    * @return        the JSON query body
    */
   static std::string buildQuery(const std::string &driveId,
-                                const std::string &cursor = "");
+                                const std::string &cursor = "",
+                                std::uint64_t minBlock = 0);
 
   /**
    * @brief Parses a GraphQL response into raw entity revisions.
@@ -330,6 +333,32 @@ public:
   static std::string resolveDataCipherIv(
       const std::map<std::string, std::string> &dataTags,
       const std::string &metadataCipherIv);
+
+  /**
+   * @brief Fetches all entity revisions of a drive from the gateway.
+   *
+   * Queries all transactions tagged with the given Drive-Id (paginated) and
+   * returns them as raw entity revisions. Used by the write path to build a
+   * snapshot.
+   *
+   * @param driveId the drive's UUID
+   * @return        all entity revisions of the drive
+   * @throws std::runtime_error if the GraphQL request fails
+   */
+  std::vector<EntityRevision> fetchAllRevisions(const std::string &driveId);
+
+  /**
+   * @brief Fetches a transaction's data body from the gateway.
+   *
+   * Follows redirects and, for private drives, base64url-decodes the JSON
+   * "data" field so the returned bytes are the raw payload.
+   *
+   * @param txId     the transaction id
+   * @param isPrivate whether the transaction is on a private drive
+   * @return         the raw payload
+   * @throws std::runtime_error if the fetch fails
+   */
+  std::string fetchTxData(const std::string &txId, bool isPrivate);
 
 private:
   /**

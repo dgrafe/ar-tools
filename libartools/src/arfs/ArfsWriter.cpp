@@ -22,8 +22,14 @@
 
 #include <openssl/rand.h>
 
+#include <rapidjson/document.h>
+#include <rapidjson/stringbuffer.h>
+#include <rapidjson/writer.h>
+
 #include "arfs/DriveKey.h"
+#include "arfs/DriveReader.h"
 #include "arfs/Metadata.h"
+#include "arfs/Revisions.h"
 #include "arfs/Tags.h"
 #include "arfs/UUID.h"
 #include "crypto/aesgcm.h"
@@ -153,6 +159,184 @@ std::string ArfsWriter::createDrive(const artools::crypto::PEM &wallet,
   _upload.upload(wallet, folderDataBytes, folderTags);
 
   return driveId;
+}
+
+std::string ArfsWriter::createFolder(const artools::crypto::PEM &wallet,
+                                     const std::string &driveId,
+                                     const std::string &name,
+                                     const std::string &parentFolderId,
+                                     const std::string &rootFolderId,
+                                     bool isPrivate,
+                                     const std::string &password) {
+  // 1. Generate the Folder-Id.
+  std::string folderId = UUID::v4();
+
+  // 2. Build the Folder metadata JSON.
+  FolderEntity folder;
+  folder.folderId = folderId;
+  folder.driveId = driveId;
+  // A top-level folder (no explicit parent) is placed under the drive root.
+  folder.parentFolderId =
+      parentFolderId.empty() ? rootFolderId : parentFolderId;
+  folder.name = name;
+  std::string folderJson = Metadata::folderToJson(folder);
+
+  // 3. Prepare the tags and data.
+  std::vector<DataItem::Tag> folderTags = {
+      {tags::kArfs, tags::kArfsVersion},
+      {tags::kContentType, tags::kContentTypeJson},
+      {tags::kDriveId, driveId},
+      {tags::kEntityType, tags::kEntityFolder},
+      {tags::kFolderId, folderId},
+      {tags::kUnixTime, std::to_string(unixTime())},
+  };
+  // Always set Parent-Folder-Id (the drive root for a top-level folder),
+  // matching the ArDrive reference implementation.
+  folderTags.push_back({tags::kParentFolderId, folder.parentFolderId});
+
+  std::string folderData = folderJson;
+
+  // 4. For a private drive, derive the drive key and encrypt the metadata.
+  if (isPrivate) {
+    if (password.empty())
+      throw std::runtime_error("ArfsWriter: private drive needs a password");
+
+    // Derive the drive key (Signature-Type 2, HKDF).
+    auto driveKeys = deriveDriveKeys(wallet, driveId, tags::kSignatureType2,
+                                     "", password);
+    if (driveKeys.empty())
+      throw std::runtime_error("ArfsWriter: drive key derivation failed");
+    const auto &driveKey = driveKeys[0];
+
+    std::string folderIv = randomIv();
+    folderData = encrypt(driveKey, folderIv, folderJson);
+    folderTags.push_back({tags::kCipher, tags::kCipherAes256Gcm});
+    folderTags.push_back({tags::kCipherIv, folderIv});
+    for (auto &t : folderTags)
+      if (t.first == tags::kContentType) t.second = tags::kContentTypeOctetStream;
+  }
+
+  // 5. Wrap the folder in a DataItem and upload to Turbo.
+  DataItem::BinaryContainer_t folderDataBytes(folderData.begin(),
+                                              folderData.end());
+  _upload.upload(wallet, folderDataBytes, folderTags);
+
+  return folderId;
+}
+
+std::string ArfsWriter::createSnapshot(const artools::crypto::PEM &wallet,
+                                       const std::string &driveId,
+                                       const std::string &host,
+                                       const std::string &port,
+                                       const std::string &password) {
+  // The snapshot stores the encrypted metadata as-is (base64url-encoded for
+  // private drives), so the password is not needed to build it.
+  (void)password;
+
+  // 1. Fetch all of the drive's transactions from the gateway.
+  DriveReader reader(wallet, host, port);
+  auto revisions = reader.fetchAllRevisions(driveId);
+  if (revisions.empty())
+    throw std::runtime_error("ArfsWriter: no transactions found for drive");
+
+  // 2. Determine whether the drive is private (from the drive entity's tags)
+  //    and compute the block range. Only mined transactions (blockHeight > 0)
+  //    are included in the snapshot.
+  bool isPrivate = false;
+  std::uint64_t blockEnd = 0;
+  std::uint64_t dataStart = 0;
+  std::uint64_t dataEnd = 0;
+  for (const auto &rev : revisions) {
+    if (Tags::get(rev.tags, tags::kEntityType) == tags::kEntityDrive &&
+        Tags::get(rev.tags, tags::kDrivePrivacy) == tags::kPrivacyPrivate)
+      isPrivate = true;
+    if (rev.blockHeight == 0) continue;  // not yet mined
+    if (rev.blockHeight > blockEnd) blockEnd = rev.blockHeight;
+    if (dataStart == 0 || rev.blockHeight < dataStart) dataStart = rev.blockHeight;
+    if (rev.blockHeight > dataEnd) dataEnd = rev.blockHeight;
+  }
+
+  // 3. Build the snapshot JSON body (txSnapshots array).
+  rapidjson::Document doc;
+  doc.SetObject();
+  rapidjson::Document::AllocatorType &alloc = doc.GetAllocator();
+  rapidjson::Value txSnapshots(rapidjson::kArrayType);
+
+  for (const auto &rev : revisions) {
+    if (rev.blockHeight == 0) continue;  // skip not-yet-mined transactions
+    rapidjson::Value entry(rapidjson::kObjectType);
+
+    // gqlNode: id, owner.address, block.height/timestamp, tags.
+    rapidjson::Value gqlNode(rapidjson::kObjectType);
+    gqlNode.AddMember("id", rapidjson::Value(rev.txId.c_str(), alloc), alloc);
+
+    rapidjson::Value owner(rapidjson::kObjectType);
+    owner.AddMember("address", rapidjson::Value("", alloc), alloc);
+    gqlNode.AddMember("owner", owner, alloc);
+
+    rapidjson::Value block(rapidjson::kObjectType);
+    block.AddMember("height", rev.blockHeight, alloc);
+    block.AddMember("timestamp", rev.timestamp, alloc);
+    gqlNode.AddMember("block", block, alloc);
+
+    rapidjson::Value tags(rapidjson::kArrayType);
+    for (const auto &[name, value] : rev.tags) {
+      rapidjson::Value tag(rapidjson::kObjectType);
+      tag.AddMember("name", rapidjson::Value(name.c_str(), alloc), alloc);
+      tag.AddMember("value", rapidjson::Value(value.c_str(), alloc), alloc);
+      tags.PushBack(tag, alloc);
+    }
+    gqlNode.AddMember("tags", tags, alloc);
+    entry.AddMember("gqlNode", gqlNode, alloc);
+
+    // jsonMetadata: the transaction's data body. For private drives it is
+    // base64url-encoded (the raw ciphertext).
+    std::string meta;
+    try {
+      meta = reader.fetchTxData(rev.txId, isPrivate);
+    } catch (const std::exception &) {
+      meta.clear();
+    }
+    if (isPrivate && !meta.empty()) {
+      std::string metaB64;
+      artools::crypto::BASE64url::encode(
+          artools::crypto::BASE64url::CodingDataType(meta.begin(), meta.end()),
+          metaB64);
+      meta = metaB64;
+    }
+    entry.AddMember("jsonMetadata",
+                    rapidjson::Value(meta.c_str(), alloc), alloc);
+
+    txSnapshots.PushBack(entry, alloc);
+  }
+  doc.AddMember("txSnapshots", txSnapshots, alloc);
+
+  rapidjson::StringBuffer buffer;
+  rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+  doc.Accept(writer);
+  std::string snapshotJson = buffer.GetString();
+
+  // 4. Prepare the snapshot tags.
+  std::string snapshotId = UUID::v4();
+  std::vector<DataItem::Tag> snapshotTags = {
+      {tags::kArfs, tags::kArfsVersion},
+      {tags::kContentType, tags::kContentTypeJson},
+      {tags::kDriveId, driveId},
+      {tags::kEntityType, tags::kEntitySnapshot},
+      {tags::kSnapshotId, snapshotId},
+      {tags::kBlockStart, "0"},
+      {tags::kBlockEnd, std::to_string(blockEnd)},
+      {tags::kDataStart, std::to_string(dataStart)},
+      {tags::kDataEnd, std::to_string(dataEnd)},
+      {tags::kUnixTime, std::to_string(unixTime())},
+  };
+
+  // 5. Wrap the snapshot in a DataItem and upload to Turbo.
+  DataItem::BinaryContainer_t snapshotBytes(snapshotJson.begin(),
+                                            snapshotJson.end());
+  _upload.upload(wallet, snapshotBytes, snapshotTags);
+
+  return snapshotId;
 }
 
 } // namespace arfs

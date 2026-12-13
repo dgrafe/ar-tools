@@ -41,11 +41,13 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include <arfs/ArfsWriter.h>
 #include <arfs/DriveCache.h>
 #include <arfs/DriveReader.h>
 #include <arfs/DriveStateCache.h>
 #include <arfs/Drives.h>
 #include <arfs/Snapshot.h>
+#include <arfs/Tags.h>
 #include <arfs/UUID.h>
 #include <crypto/bip39.h>
 #include <crypto/jwk.h>
@@ -150,6 +152,8 @@ struct FuseContext {
   // The drive's signature type and key derivation (for fetchFileData).
   std::string signatureType;
   std::string driveKeyDerivation;
+  // The owning wallet (for creating folders); null for public drives.
+  std::unique_ptr<artools::crypto::PEM> wallet;
   // The reader used to fetch file data.
   std::unique_ptr<artools::arfs::DriveReader> reader;
   // Buffer directory for lazily-fetched file data.
@@ -432,6 +436,86 @@ int opRead(const char *path, char *buf, std::size_t size, off_t offset,
   return static_cast<int>(toCopy);
 }
 
+// mkdir: create a folder inside the drive.
+int opMkdir(const char *path, mode_t) {
+  FuseContext *c = ctx();
+  std::string p = path;
+
+  // A wallet is required to sign the folder's DataItem.
+  if (!c->wallet)
+    return -EPERM;  // public drive: no wallet to sign with
+
+  // Strip the leading slash and split into components.
+  std::string rel = p.substr(1);
+  if (rel.empty()) return -EINVAL;
+  std::vector<std::string> parts;
+  std::size_t pos = 0;
+  while (pos < rel.size()) {
+    auto slash = rel.find('/', pos);
+    if (slash == std::string::npos) {
+      parts.push_back(rel.substr(pos));
+      break;
+    }
+    parts.push_back(rel.substr(pos, slash - pos));
+    pos = slash + 1;
+  }
+
+  // The first component must be the drive's root folder name.
+  const std::string &rootName = c->state.drive.name;
+  if (parts.empty() || parts[0] != rootName) return -ENOENT;
+
+  // The new folder name is the last component.
+  const std::string &newName = parts.back();
+  if (newName.empty()) return -EINVAL;
+
+  // Resolve the parent folder id by walking the path up to the second-to-last
+  // component. The parent of a top-level folder is the drive root.
+  std::string parentFolderId = c->state.drive.rootFolderId;
+  for (std::size_t i = 1; i + 1 < parts.size(); ++i) {
+    const std::string &name = parts[i];
+    bool found = false;
+    for (const auto &[id, f] : c->state.folders) {
+      if (f.parentFolderId == parentFolderId && f.name == name) {
+        parentFolderId = id;
+        found = true;
+        break;
+      }
+    }
+    if (!found) return -ENOENT;
+  }
+
+  // Check the folder does not already exist in the parent.
+  for (const auto &[id, f] : c->state.folders) {
+    if (f.parentFolderId == parentFolderId && f.name == newName)
+      return -EEXIST;
+  }
+
+  // Create the folder via the ArFS writer.
+  try {
+    bool isPrivate =
+        (c->state.drive.privacy == artools::arfs::tags::kPrivacyPrivate);
+    artools::arfs::ArfsWriter writer;
+    std::string folderId = writer.createFolder(
+        *c->wallet, c->driveId, newName, parentFolderId,
+        c->state.drive.rootFolderId, isPrivate, c->password);
+
+    // Update the in-memory state so the new folder is visible immediately.
+    artools::arfs::FolderEntity folder;
+    folder.folderId = folderId;
+    folder.driveId = c->driveId;
+    folder.parentFolderId = parentFolderId;
+    folder.name = newName;
+    folder.isHidden = false;
+    folder.cipher = isPrivate ? artools::arfs::tags::kCipherAes256Gcm : "";
+    folder.unixTime = static_cast<std::uint64_t>(std::time(nullptr));
+    c->state.folders[folderId] = std::move(folder);
+  } catch (const std::exception &) {
+    return -EIO;
+  }
+
+  return 0;
+}
+
 // ---------------------------------------------------------------------------
 // FUSE operations table
 // ---------------------------------------------------------------------------
@@ -442,6 +526,7 @@ fuse_operations makeOperations() {
   ops.readdir = opReaddir;
   ops.open = opOpen;
   ops.read = opRead;
+  ops.mkdir = opMkdir;
   return ops;
 }
 
@@ -568,6 +653,8 @@ int cmdMount(const artools::wallet::WalletInstance_t &wallet, char **argv,
   c->password = password;
   c->signatureType = c->state.drive.signatureType;
   c->driveKeyDerivation = c->state.drive.driveKeyDerivation;
+  // The owning wallet is kept for creating folders (mkdir).
+  if (wallet) c->wallet = std::make_unique<artools::crypto::PEM>(wallet->getPEM());
   // The reader is used to fetch file data lazily on first access.
   if (wallet)
     c->reader = std::make_unique<artools::arfs::DriveReader>(wallet->getPEM(),

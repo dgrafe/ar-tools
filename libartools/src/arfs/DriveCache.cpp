@@ -54,10 +54,12 @@ DriveState loadOrSyncDrive(const artools::crypto::PEM *wallet,
                              : stateCachePath;
 
   // Try the drive-state cache first. A private drive's cache is encrypted
-  // with the drive password, so pass it through when present.
+  // with the drive password, so pass it through when present. When sync is
+  // requested, skip the cache and always fetch fresh from the gateway so the
+  // cache reflects the latest on-chain state.
   DriveStateCache stateCache;
   auto state = stateCache.load(statePath, password);
-  if (!state.drive.driveId.empty()) return state;
+  if (!sync && !state.drive.driveId.empty()) return state;
 
   // No cached state: fetch fresh from the gateway. Load the persisted
   // snapshot cache so the drive's history is seeded from a snapshot (if one

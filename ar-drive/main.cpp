@@ -70,6 +70,8 @@ void printUsage(const char *prog) {
             << "  download        download a file's data\n"
             << "  sync            sync a drive's state to a local cache\n"
             << "  create-drive    create a new drive (public or private)\n"
+            << "  create-folder   create a folder inside a drive\n"
+            << "  create-snapshot create a snapshot of a drive\n"
             << "  help            show this help\n"
             << "  version         show the version\n\n"
             << "Global options (select the wallet source):\n"
@@ -1043,6 +1045,145 @@ int cmdCreateDrive(const artools::wallet::WalletInstance_t &wallet, char **argv,
   return 0;
 }
 
+/**
+ * @brief Creates a new folder inside a drive.
+ *
+ * @param wallet the wallet
+ * @param argv   the argument vector
+ * @param argc   the number of arguments
+ * @param start  index of the first option
+ * @return       0 on success, non-zero on failure
+ */
+int cmdCreateFolder(const artools::wallet::WalletInstance_t &wallet,
+                    char **argv, int argc, int start) {
+  if (start >= argc)
+    throw std::runtime_error("create-folder requires a <drive-id>");
+  std::string driveId = argv[start++];
+  if (start >= argc)
+    throw std::runtime_error("create-folder requires a <name>");
+  std::string name = argv[start++];
+
+  std::string password, gateway, parentFolderId;
+  for (int i = start; i < argc; ++i) {
+    std::string opt = argv[i];
+    if (opt == "--parent") {
+      if (i + 1 >= argc)
+        throw std::runtime_error("--parent requires a folder id");
+      parentFolderId = argv[++i];
+    } else if (opt == "--password") {
+      if (i + 1 < argc && argv[i + 1][0] != '-') {
+        password = argv[++i];
+      } else {
+        std::cout << "Enter drive password: " << std::flush;
+        password = readSecretLine();
+      }
+    } else if (opt == "--gateway") {
+      if (i + 1 >= argc)
+        throw std::runtime_error("--gateway requires a value");
+      gateway = argv[++i];
+    } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
+      if (opt == "--mnemonic") {
+        if (i + 1 < argc && argv[i + 1][0] != '-') ++i;
+      } else {
+        if (i + 1 >= argc)
+          throw std::runtime_error(opt + " requires a file path");
+        ++i;
+      }
+    } else {
+      throw std::runtime_error("unknown option '" + opt + "'");
+    }
+  }
+
+  // create-folder always needs a wallet (to sign the DataItems).
+  auto effective = effectiveWallet(wallet);
+
+  // Determine whether the drive is private by loading its state.
+  auto state = loadDriveState(effective, gateway, driveId, password);
+  bool isPrivate = (state.drive.privacy == artools::arfs::tags::kPrivacyPrivate);
+
+  // Build the writer against the gateway (or the default Turbo endpoint).
+  artools::arfs::ArfsWriter writer;
+  if (!gateway.empty()) {
+    std::string host, port;
+    parseGateway(gateway, host, port);
+    writer = artools::arfs::ArfsWriter(host, port);
+  }
+
+  std::string folderId = writer.createFolder(
+      effective->getPEM(), driveId, name, parentFolderId,
+      state.drive.rootFolderId, isPrivate, password);
+
+  std::cout << "Created folder '" << name << "' (" << folderId << ")"
+            << (isPrivate ? " [private]" : " [public]") << std::endl;
+  return 0;
+}
+
+/**
+ * @brief Creates a snapshot of a drive.
+ *
+ * @param wallet the wallet
+ * @param argv   the argument vector
+ * @param argc   the number of arguments
+ * @param start  index of the first option
+ * @return       0 on success, non-zero on failure
+ */
+int cmdCreateSnapshot(const artools::wallet::WalletInstance_t &wallet,
+                      char **argv, int argc, int start) {
+  if (start >= argc)
+    throw std::runtime_error("create-snapshot requires a <drive-id>");
+  std::string driveId = argv[start++];
+
+  std::string password, gateway;
+  for (int i = start; i < argc; ++i) {
+    std::string opt = argv[i];
+    if (opt == "--password") {
+      if (i + 1 < argc && argv[i + 1][0] != '-') {
+        password = argv[++i];
+      } else {
+        std::cout << "Enter drive password: " << std::flush;
+        password = readSecretLine();
+      }
+    } else if (opt == "--gateway") {
+      if (i + 1 >= argc)
+        throw std::runtime_error("--gateway requires a value");
+      gateway = argv[++i];
+    } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
+      if (opt == "--mnemonic") {
+        if (i + 1 < argc && argv[i + 1][0] != '-') ++i;
+      } else {
+        if (i + 1 >= argc)
+          throw std::runtime_error(opt + " requires a file path");
+        ++i;
+      }
+    } else {
+      throw std::runtime_error("unknown option '" + opt + "'");
+    }
+  }
+
+  // create-snapshot always needs a wallet (to sign the DataItems).
+  auto effective = effectiveWallet(wallet);
+
+  // Resolve the gateway host/port.
+  std::string host = artools::arfs::DriveReader::kHost;
+  std::string port = artools::arfs::DriveReader::kPort;
+  if (!gateway.empty()) parseGateway(gateway, host, port);
+
+  // Build the writer against the gateway (or the default Turbo endpoint).
+  artools::arfs::ArfsWriter writer;
+  if (!gateway.empty()) {
+    std::string gwHost, gwPort;
+    parseGateway(gateway, gwHost, gwPort);
+    writer = artools::arfs::ArfsWriter(gwHost, gwPort);
+  }
+
+  std::string snapshotId = writer.createSnapshot(
+      effective->getPEM(), driveId, host, port, password);
+
+  std::cout << "Created snapshot '" << snapshotId << "' for drive " << driveId
+            << std::endl;
+  return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1088,6 +1229,10 @@ int main(int argc, char **argv) {
       return cmdSync(wallet, argv, argc, 2);
     if (command == "create-drive")
       return cmdCreateDrive(wallet, argv, argc, 2);
+    if (command == "create-folder")
+      return cmdCreateFolder(wallet, argv, argc, 2);
+    if (command == "create-snapshot")
+      return cmdCreateSnapshot(wallet, argv, argc, 2);
 
     std::cerr << "Error: unknown command '" << command << "'\n";
     printUsage(argv[0]);
