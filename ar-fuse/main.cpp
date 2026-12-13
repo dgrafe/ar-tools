@@ -41,9 +41,11 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include <arfs/DriveCache.h>
 #include <arfs/DriveReader.h>
 #include <arfs/DriveStateCache.h>
 #include <arfs/Drives.h>
+#include <arfs/Snapshot.h>
 #include <arfs/UUID.h>
 #include <crypto/bip39.h>
 #include <crypto/jwk.h>
@@ -54,6 +56,9 @@ namespace {
 
 // Default buffer directory for lazily-fetched file data.
 constexpr const char *kDefaultBufferDir = ".ar-tools/fuse";
+
+// Default cache directory (shared with ar-drive).
+constexpr const char *kDefaultCacheDir = ".ar-tools/cache";
 
 // ---------------------------------------------------------------------------
 // Wallet loading (mirrors ar-drive/main.cpp)
@@ -530,14 +535,31 @@ int cmdMount(const artools::wallet::WalletInstance_t &wallet, char **argv,
   }
 
   // Read the drive state. A public drive needs no wallet; a private drive
-  // needs the owning wallet and the password.
-  std::unique_ptr<artools::arfs::DriveReader> reader;
-  if (wallet)
-    reader = std::make_unique<artools::arfs::DriveReader>(wallet->getPEM(),
-                                                          host, port);
-  else
-    reader = std::make_unique<artools::arfs::DriveReader>(host, port);
-  auto state = reader->readDrive(driveId, password);
+  // needs the owning wallet and the password. The persisted drive-state cache
+  // (shared with ar-drive at ~/.ar-tools/cache/<drive-id>.json) is used when
+  // available; otherwise the state is fetched fresh from the gateway (a sync),
+  // seeded from a snapshot (if one exists) so only the transactions after its
+  // Block-End are fetched, and written back to the cache.
+  artools::crypto::PEM walletPem;
+  const artools::crypto::PEM *useWallet = nullptr;
+  if (wallet) {
+    walletPem = wallet->getPEM();
+    useWallet = &walletPem;
+  }
+  const char *home = std::getenv("HOME");
+  std::filesystem::path base = home ? std::filesystem::path(home)
+                                    : std::filesystem::current_path();
+  std::string cacheDir = (base / kDefaultCacheDir).string();
+  auto state = artools::arfs::loadOrSyncDrive(useWallet, host, port, driveId,
+                                              password, cacheDir,
+                                              /*sync=*/true);
+
+  // Default buffer directory: ~/.ar-tools/fuse/<drive-id>. It holds the
+  // lazily-fetched file data.
+  if (bufferDir.empty()) {
+    bufferDir = (base / kDefaultBufferDir / driveId).string();
+  }
+  std::filesystem::create_directories(bufferDir);
 
   // Set up the FUSE context.
   auto c = std::make_unique<FuseContext>();
@@ -546,17 +568,13 @@ int cmdMount(const artools::wallet::WalletInstance_t &wallet, char **argv,
   c->password = password;
   c->signatureType = c->state.drive.signatureType;
   c->driveKeyDerivation = c->state.drive.driveKeyDerivation;
-  c->reader = std::move(reader);
-
-  // Default buffer directory: ~/.ar-tools/fuse/<drive-id>.
-  if (bufferDir.empty()) {
-    const char *home = std::getenv("HOME");
-    std::filesystem::path base = home ? std::filesystem::path(home)
-                                      : std::filesystem::current_path();
-    bufferDir = (base / kDefaultBufferDir / driveId).string();
-  }
+  // The reader is used to fetch file data lazily on first access.
+  if (wallet)
+    c->reader = std::make_unique<artools::arfs::DriveReader>(wallet->getPEM(),
+                                                             host, port);
+  else
+    c->reader = std::make_unique<artools::arfs::DriveReader>(host, port);
   c->bufferDir = bufferDir;
-  std::filesystem::create_directories(c->bufferDir);
 
   std::cout << "Mounting drive " << driveId << " (" << c->state.drive.name
             << ") at " << mountpoint << std::endl;

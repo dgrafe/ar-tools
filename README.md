@@ -22,7 +22,8 @@ js-human-crypto-keys).
   queries, transaction anchors, transaction prices, token transfers).
 - **ArFS read path**: list drives, inspect drive metadata, list files and
   folders, download and decrypt file data, and sync a drive's state to a local
-  cache.
+  cache. Reads are accelerated by persisted drive-state and snapshot caches
+  shared between `ar-drive` and `ar-fuse`.
 - **ArFS write path**: create public and private drives and upload their
   metadata to the ArDrive Turbo service as ANS-104 DataItems.
 
@@ -56,6 +57,7 @@ ar-tools/
 │   │   │   ├── ANS104.h        # ANS-104 DataItem format (Avro tags, signature data)
 │   │   │   ├── ArfsWriter.h    # ArFS write path (create drives, upload to Turbo)
 │   │   │   ├── DataItem.h      # ANS-104 DataItem creation, signing, serialization
+│   │   │   ├── DriveCache.h    # Shared drive-state + snapshot cache helper
 │   │   │   ├── DriveKey.h      # ArFS drive key derivation (HKDF + argon2id-v1)
 │   │   │   ├── DriveKeyVersions.h # ArFS v0.17 drive key versions (key ring)
 │   │   │   ├── DriveReader.h   # ArFS drive reading/sync + file data decryption
@@ -388,7 +390,10 @@ Each command provides command-specific help: `ar-drive <command> --help`.
 > (`~/.ar-tools/cache/<drive-id>.json`). Subsequent `drive-info`, `list-files`
 > and `download` calls for that drive then read the cached state instead of
 > querying the gateway, which makes them considerably faster. Run `sync` again
-> to refresh the cache with the latest on-chain state.
+> to refresh the cache with the latest on-chain state. `sync` also persists the
+> drive's snapshot (`~/.ar-tools/cache/<drive-id>.snapshot.json`), which lets
+> later reads seed the state from the snapshot and only fetch the transactions
+> after its `Block-End`.
 
 ### Global Options (Wallet Source)
 
@@ -598,6 +603,40 @@ For private files, `fetchFileData` reads the data transaction's own
 `Cipher-IV` tag (which differs from the metadata transaction's) and decrypts
 the data with the file key derived from the drive key and the file id.
 
+### Drive caches and snapshots
+
+`ar-drive` and `ar-fuse` share two persisted caches per drive under
+`~/.ar-tools/cache/`:
+
+- **Drive-state cache** (`<drive-id>.json`) — the reconstructed drive state
+  (drive entity, folders, files). A private drive's cache is encrypted with
+  the drive password. Written by `sync` (and by `ar-fuse` on a cold mount);
+  read by `drive-info`, `list-files`, `download` and `ar-fuse` to avoid
+  re-fetching the whole drive.
+- **Snapshot cache** (`<drive-id>.snapshot.json`) — the newest ArFS snapshot
+  for the drive. A snapshot rolls up a drive's metadata over a block range
+  (`Block-Start`/`Block-End`), so a reader seeds the state from it and only
+  fetches the transactions after its `Block-End`.
+
+The shared logic is exposed as `arfs::loadOrSyncDrive()`:
+
+```cpp
+// Load the drive state, using the caches when available. When the drive-state
+// cache is empty, fetch fresh from the gateway (seeded from the snapshot
+// cache) and, with sync=true, write the result back to the drive-state cache.
+artools::crypto::PEM wallet("wallet.pem");
+auto state = artools::arfs::loadOrSyncDrive(
+    &wallet, "arweave.net", "443",
+    "0a8f3584-66d6-4f12-be10-95356efd0356",  // drive id
+    "pw",                                     // password
+    "~/.ar-tools/cache",                      // cache dir
+    /*sync=*/true);
+```
+
+A snapshot's `jsonMetadata` is the base64url-encoded ciphertext for private
+drives; `DriveReader` decodes it before decrypting so snapshot-seeded reads
+work for private drives too.
+
 ### ArFS drive key derivation
 
 Private drives encrypt their metadata with **AES-256-GCM**. The drive key is
@@ -720,7 +759,11 @@ fusermount3 -u /mnt/ardrive
 
 ### How it works
 
-- The drive's folder tree is built from its state (`DriveReader::readDrive`).
+- The drive's folder tree is built from its state. On mount, `ar-fuse` uses
+  the shared drive-state cache (`~/.ar-tools/cache/<drive-id>.json`); if it is
+  empty, the state is fetched fresh from the gateway (a sync), seeded from the
+  snapshot cache, and written back to the drive-state cache so the next mount
+  is served from disk.
 - File data is fetched **lazily**: on the first read of a file, the data is
   downloaded from the gateway and written to a local **buffer directory**
   (default `~/.ar-tools/fuse/<drive-id>/`). Subsequent reads are served from

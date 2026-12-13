@@ -372,6 +372,14 @@ DriveState DriveReader::buildState(const std::vector<EntityRevision> &revisions,
       } catch (const std::exception &) {
         continue; // metadata not resolvable; skip this entity
       }
+    } else if (isPrivate) {
+      // The metadata came from a snapshot, whose jsonMetadata is the
+      // base64url-encoded ciphertext (fetchTxData decodes it for us when it
+      // fetches the transaction). Decode it here so decryptMetadata receives
+      // the raw ciphertext bytes.
+      artools::crypto::BASE64url::CodingDataType metaBytes;
+      artools::crypto::BASE64url::decode(metaJson, metaBytes);
+      metaJson.assign(metaBytes.begin(), metaBytes.end());
     }
     if (isPrivate && haveDriveKey && !cipherIv.empty()) {
       // Try each candidate drive key (canonical password form first, then the

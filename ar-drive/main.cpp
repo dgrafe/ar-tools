@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #include <arfs/ArfsWriter.h>
+#include <arfs/DriveCache.h>
 #include <arfs/DriveReader.h>
 #include <arfs/DriveStateCache.h>
 #include <arfs/Drives.h>
@@ -609,25 +610,32 @@ artools::arfs::DriveState loadDriveState(
     const artools::wallet::WalletInstance_t &wallet,
     const std::string &gateway, const std::string &driveId,
     const std::string &password) {
-  // Try the cache first. A private drive's cache is encrypted with the drive
-  // password, so pass it through when present.
-  artools::arfs::DriveStateCache cache;
-  auto cached = cache.load(defaultCachePath(driveId), password);
-  if (!cached.drive.driveId.empty()) return cached;
+  // Resolve the gateway host/port.
+  std::string host = artools::arfs::DriveReader::kHost;
+  std::string port = artools::arfs::DriveReader::kPort;
+  if (!gateway.empty()) parseGateway(gateway, host, port);
 
-  // No cache: fetch fresh from the gateway. A public drive needs no wallet;
-  // a private (encrypted) drive needs one. If no wallet was given but the
-  // drive turns out to be private, fall back to the default PEM file.
-  auto reader = makeReader(wallet, gateway);
-  auto state = reader.readDrive(driveId, password);
-  if (!wallet && !state.drive.cipher.empty()) {
-    // Private drive without an explicit wallet: fall back to the default PEM.
-    artools::crypto::PEM pem(defaultPemPath());
-    auto fallbackWallet = artools::wallet::create(pem);
-    auto fallbackReader = makeReader(fallbackWallet, gateway);
-    state = fallbackReader.readDrive(driveId, password);
+  // Resolve the cache directory (~/.ar-tools/cache).
+  const char *home = std::getenv("HOME");
+  std::filesystem::path base =
+      home ? std::filesystem::path(home) : std::filesystem::current_path();
+  std::string cacheDir = (base / kDefaultPemDir / "cache").string();
+
+  // Use the wallet if given; otherwise fall back to the default PEM file so a
+  // private drive can be read even when no wallet option was given.
+  artools::crypto::PEM walletPem;
+  artools::crypto::PEM fallbackPem;
+  const artools::crypto::PEM *useWallet = nullptr;
+  if (wallet) {
+    walletPem = wallet->getPEM();
+    useWallet = &walletPem;
+  } else {
+    fallbackPem = artools::crypto::PEM(defaultPemPath());
+    useWallet = &fallbackPem;
   }
-  return state;
+
+  return artools::arfs::loadOrSyncDrive(useWallet, host, port, driveId,
+                                        password, cacheDir, /*sync=*/false);
 }
 
 /**
@@ -937,20 +945,32 @@ int cmdSync(const artools::wallet::WalletInstance_t &wallet, char **argv,
   // Default cache path: ~/.ar-tools/cache/<drive-id>.json
   if (cachePath.empty()) cachePath = defaultCachePath(driveId);
 
+  // Resolve the gateway host/port and the cache directory.
+  std::string host = artools::arfs::DriveReader::kHost;
+  std::string port = artools::arfs::DriveReader::kPort;
+  if (!gateway.empty()) parseGateway(gateway, host, port);
+  const char *home = std::getenv("HOME");
+  std::filesystem::path base =
+      home ? std::filesystem::path(home) : std::filesystem::current_path();
+  std::string cacheDir = (base / kDefaultPemDir / "cache").string();
+
   // Use the effective wallet (falling back to the default PEM) so a private
   // drive can be synced even when no wallet option was given.
-  auto reader = makeReader(effectiveWallet(wallet), gateway);
-  auto state = reader.readDrive(driveId, password);
+  artools::crypto::PEM walletPem;
+  artools::crypto::PEM fallbackPem;
+  const artools::crypto::PEM *useWallet = nullptr;
+  auto eff = effectiveWallet(wallet);
+  if (eff) {
+    walletPem = eff->getPEM();
+    useWallet = &walletPem;
+  } else {
+    fallbackPem = artools::crypto::PEM(defaultPemPath());
+    useWallet = &fallbackPem;
+  }
 
-  // Persist the updated cache. A private drive's cache is encrypted with the
-  // drive password so its metadata is not stored in plaintext.
-  std::filesystem::create_directories(
-      std::filesystem::path(cachePath).parent_path());
-  artools::arfs::DriveStateCache cache;
-  if (!state.drive.cipher.empty() && !password.empty())
-    cache.save(cachePath, state, password);
-  else
-    cache.save(cachePath, state);
+  auto state = artools::arfs::loadOrSyncDrive(useWallet, host, port, driveId,
+                                              password, cacheDir,
+                                              /*sync=*/true, cachePath);
 
   std::cout << "Synced drive " << driveId << ": " << state.folders.size()
             << " folders, " << state.files.size() << " files" << std::endl;

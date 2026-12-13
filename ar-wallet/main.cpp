@@ -345,12 +345,10 @@ int cmdAddress(const artools::wallet::WalletInstance_t &wallet) {
  * @param argv    the argument vector
  * @param argc    the number of arguments
  * @param start   index of the first option
- * @param gateway optional custom gateway ("host:port"); empty selects the
- *                default arweave.net:443
  * @return        0 on success, non-zero on failure
  */
 int cmdSend(const artools::wallet::WalletInstance_t &wallet, char **argv,
-            int argc, int start, const std::string &gateway) {
+            int argc, int start) {
   std::string target;
   std::string quantityStr;
   std::string unit = "AR";
@@ -449,12 +447,11 @@ int cmdSend(const artools::wallet::WalletInstance_t &wallet, char **argv,
  * @param argv    the argument vector
  * @param argc    the number of arguments
  * @param start   index of the first option
- * @param gateway optional custom gateway ("host:port"); empty selects the
- *                default arweave.net:443
+
  * @return        0 on success, non-zero on failure
  */
 int cmdTopUpTurbo(const artools::wallet::WalletInstance_t &wallet, char **argv,
-                  int argc, int start, const std::string &gateway) {
+                  int argc, int start) {
   std::string quantityStr;
   std::string unit = "AR";
   std::string host, port;
@@ -601,7 +598,7 @@ int cmdCreateJwk(char **argv, int argc, int start) {
 /**
  * @brief Creates a new wallet and prints its mnemonic and address (no --out).
  */
-int cmdCreateMnemonic(char **argv, int argc, int start) {
+int cmdCreateMnemonic(int argc, int start) {
   if (start < argc)
     throw std::runtime_error("create-mnemonic takes no options");
 
@@ -720,7 +717,7 @@ int main(int argc, char **argv) {
     if (command == "create-jwk")
       return cmdCreateJwk(argv, argc, 2);
     if (command == "create-mnemonic")
-      return cmdCreateMnemonic(argv, argc, 2);
+      return cmdCreateMnemonic(argc, 2);
     if (command == "pem-to-jwk")
       return cmdPemToJwk(argv, argc, 2);
     if (command == "jwk-to-pem")
@@ -750,9 +747,9 @@ int main(int argc, char **argv) {
     if (command == "balance")
       return cmdBalance(wallet, gateway);
     if (command == "send")
-      return cmdSend(wallet, argv, argc, 2, gateway);
+      return cmdSend(wallet, argv, argc, 2);
     if (command == "top-up-turbo")
-      return cmdTopUpTurbo(wallet, argv, argc, 2, gateway);
+      return cmdTopUpTurbo(wallet, argv, argc, 2);
     return cmdAddress(wallet);
 
   } catch (const std::exception &e) {

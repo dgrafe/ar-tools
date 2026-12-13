@@ -105,6 +105,7 @@ set(ARTOOLS_SOURCES
     libartools/src/arfs/Snapshot.cpp
     libartools/src/arfs/DriveKeyVersions.cpp
     libartools/src/arfs/DriveStateCache.cpp
+    libartools/src/arfs/DriveCache.cpp
     libartools/src/protocol/GetBalance.cpp
     libartools/src/protocol/GetTurboBalance.cpp
     libartools/src/protocol/GetTxAnchor.cpp
