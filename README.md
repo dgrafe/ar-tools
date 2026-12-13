@@ -677,7 +677,7 @@ transaction id) as a **metadata transaction**. For a private drive both are
 encrypted with the file key derived from the drive key and the file id.
 
 ```
-ar-drive upload <drive-id> <path> [--parent <folder-id>] [--content-type <type>] [--password <pw>]
+ar-drive upload <drive-id> <path> [--parent <folder-id>] [--content-type <type>] [--file-id <id>] [--password <pw>]
 ```
 
 | Option | Description |
@@ -686,10 +686,11 @@ ar-drive upload <drive-id> <path> [--parent <folder-id>] [--content-type <type>]
 | `<path>` | The local file path to upload |
 | `--parent <folder-id>` | The parent folder's UUID; without it, the file is uploaded to the drive root |
 | `--content-type <type>` | The file's MIME type; inferred from the file extension if omitted |
+| `--file-id <id>` | An existing File-Id to **update** in place (new revision with the same File-Id); without it, a new file is created |
 | `--password <pw>` | The drive password (required for private drives) |
 
 `upload` always needs a wallet (to sign the DataItems). On success it prints
-the new `File-Id`:
+the `File-Id`:
 
 ```
 Uploaded file 'upload-test.txt' (74fb38d5-e392-4700-a758-be3401137365) [private]
@@ -699,6 +700,12 @@ The data transaction carries the file's MIME type as its `Content-Type` tag,
 so the gateway can serve the file correctly at `arweave.net/{data tx id}`. The
 MIME type is inferred from the file extension (via `ArfsWriter::contentTypeForName`)
 or set explicitly with `--content-type`.
+
+**Updating a file**: Passing `--file-id <id>` updates an existing file in
+place. A new revision with the same `File-Id` is uploaded (the ArFS revision
+model), so readers pick up the newest version. Without `--file-id`, a new file
+is created. `ar-fuse` does this automatically: copying a file over an existing
+one with the same name updates it.
 
 > **Note**: After uploading, run `sync` to refresh the drive-state cache so
 > `list-files`/`download` see the new file (they read the cached state).

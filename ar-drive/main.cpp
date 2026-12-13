@@ -269,6 +269,12 @@ artools::wallet::WalletInstance_t loadWallet(char **argv, int argc, int start) {
     } else if (opt == "--private") {
       // Command-specific option (create-drive); no value. Parsed by the
       // command handler.
+    } else if (opt == "--file-id") {
+      // Command-specific option (upload); skip its value here. It is parsed
+      // by the command handler.
+      if (i + 1 >= argc)
+        throw std::runtime_error("--file-id requires a value");
+      ++i;
     } else if (!opt.empty() && opt[0] == '-') {
       // Unknown option: report it.
       throw std::runtime_error("unknown global option '" + opt + "'");
@@ -1203,13 +1209,17 @@ int cmdUpload(const artools::wallet::WalletInstance_t &wallet, char **argv,
     throw std::runtime_error("upload requires a <path>");
   std::string path = argv[start++];
 
-  std::string password, gateway, parentFolderId, contentType;
+  std::string password, gateway, parentFolderId, contentType, updateFileId;
   for (int i = start; i < argc; ++i) {
     std::string opt = argv[i];
     if (opt == "--parent") {
       if (i + 1 >= argc)
         throw std::runtime_error("--parent requires a folder id");
       parentFolderId = argv[++i];
+    } else if (opt == "--file-id") {
+      if (i + 1 >= argc)
+        throw std::runtime_error("--file-id requires a file id");
+      updateFileId = argv[++i];
     } else if (opt == "--content-type") {
       if (i + 1 >= argc)
         throw std::runtime_error("--content-type requires a value");
@@ -1269,7 +1279,7 @@ int cmdUpload(const artools::wallet::WalletInstance_t &wallet, char **argv,
 
   std::string fileId = writer.createFile(
       effective->getPEM(), driveId, parentFolderId, name, data, contentType,
-      isPrivate, password);
+      isPrivate, password, updateFileId);
 
   std::cout << "Uploaded file '" << name << "' (" << fileId << ")"
             << (isPrivate ? " [private]" : " [public]") << std::endl;

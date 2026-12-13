@@ -617,17 +617,26 @@ int opRelease(const char *path, struct fuse_file_info *) {
     if (!found) return -ENOENT;
   }
 
-  // Upload the file via the ArFS writer.
+  // Upload the file via the ArFS writer. If a file with the same name already
+  // exists in the parent folder, update it in place (same File-Id, new
+  // revision); otherwise create a new file.
   try {
     bool isPrivate =
         (c->state.drive.privacy == artools::arfs::tags::kPrivacyPrivate);
     artools::arfs::ArfsWriter writer;
     artools::arfs::ArfsWriter::BinaryContainer_t bytes(data.begin(),
                                                        data.end());
+    std::string existingFileId;
+    for (const auto &[id, f] : c->state.files) {
+      if (f.parentFolderId == parentFolderId && f.name == name) {
+        existingFileId = id;
+        break;
+      }
+    }
     std::string fileId = writer.createFile(
         *c->wallet, c->driveId, parentFolderId, name, bytes,
         artools::arfs::ArfsWriter::contentTypeForName(name), isPrivate,
-        c->password);
+        c->password, existingFileId);
 
     // Update the in-memory state so the new file is visible immediately.
     artools::arfs::FileEntity file;

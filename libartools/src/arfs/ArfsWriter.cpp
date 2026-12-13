@@ -347,9 +347,10 @@ std::string ArfsWriter::createFile(const artools::crypto::PEM &wallet,
                                    const BinaryContainer_t &data,
                                    const std::string &dataContentType,
                                    bool isPrivate,
-                                   const std::string &password) {
-  // 1. Generate the File-Id.
-  std::string fileId = UUID::v4();
+                                   const std::string &password,
+                                   const std::string &fileId) {
+  // 1. Use the given File-Id (update) or generate a new one (new file).
+  std::string effectiveFileId = fileId.empty() ? UUID::v4() : fileId;
 
   // 2. Derive the file key for a private drive:
   //    F = HKDF-SHA256(driveKey, salt=1 zero byte, info=fileId-16B).
@@ -361,7 +362,7 @@ std::string ArfsWriter::createFile(const artools::crypto::PEM &wallet,
                                      "", password);
     if (driveKeys.empty())
       throw std::runtime_error("ArfsWriter: drive key derivation failed");
-    auto fileIdBytes = UUID::toBytes(fileId);
+    auto fileIdBytes = UUID::toBytes(effectiveFileId);
     artools::crypto::HKDF::BinaryContainer_t salt1(1, 0);
     fileKey = artools::crypto::HKDF::derive(driveKeys[0], salt1, fileIdBytes,
                                             32);
@@ -387,7 +388,7 @@ std::string ArfsWriter::createFile(const artools::crypto::PEM &wallet,
 
   // 4. Build the file metadata JSON.
   FileEntity file;
-  file.fileId = fileId;
+  file.fileId = effectiveFileId;
   file.driveId = driveId;
   file.parentFolderId = parentFolderId;
   file.name = name;
@@ -403,7 +404,7 @@ std::string ArfsWriter::createFile(const artools::crypto::PEM &wallet,
       {tags::kContentType, tags::kContentTypeJson},
       {tags::kDriveId, driveId},
       {tags::kEntityType, tags::kEntityFile},
-      {tags::kFileId, fileId},
+      {tags::kFileId, effectiveFileId},
       {tags::kUnixTime, std::to_string(unixTime())},
   };
   if (!parentFolderId.empty())
@@ -429,7 +430,7 @@ std::string ArfsWriter::createFile(const artools::crypto::PEM &wallet,
   DataItem::BinaryContainer_t fileDataBytes(fileData.begin(), fileData.end());
   _upload.upload(wallet, fileDataBytes, fileTags);
 
-  return fileId;
+  return effectiveFileId;
 }
 
 std::string ArfsWriter::contentTypeForName(const std::string &name) {

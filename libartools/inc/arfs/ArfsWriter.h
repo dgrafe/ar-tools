@@ -121,6 +121,11 @@ public:
    * private drive both are encrypted with the file key derived from the drive
    * key and the file id.
    *
+   * When @p fileId is empty, a new File-Id is generated (a new file). When it
+   * is given, the file is updated in place: a new revision with the same
+   * File-Id is uploaded (the ArFS revision model), so readers pick up the
+   * newest version.
+   *
    * @param wallet         the owning wallet
    * @param driveId        the drive's UUID
    * @param parentFolderId the parent folder's UUID (empty for the drive root)
@@ -129,7 +134,9 @@ public:
    * @param dataContentType the file's MIME type
    * @param isPrivate      whether the drive is private
    * @param password       the drive password (required for private drives)
-   * @return               the new File-Id
+   * @param fileId         optional existing File-Id to update; empty creates a
+   *                       new file
+   * @return               the File-Id (new or updated)
    * @throws std::runtime_error if signing or upload fails
    */
   std::string createFile(const artools::crypto::PEM &wallet,
@@ -138,7 +145,8 @@ public:
                          const std::string &name,
                          const BinaryContainer_t &data,
                          const std::string &dataContentType, bool isPrivate,
-                         const std::string &password);
+                         const std::string &password,
+                         const std::string &fileId = "");
 
   /**
    * @brief Derives a MIME type from a file name's extension.
