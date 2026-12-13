@@ -17,7 +17,13 @@
 
 #include "arfs/ArfsWriter.h"
 
+#include <algorithm>
 #include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <set>
 #include <stdexcept>
 
 #include <openssl/rand.h>
@@ -452,6 +458,129 @@ std::string ArfsWriter::contentTypeForName(const std::string &name) {
   if (ext == "mp4") return "video/mp4";
   if (ext == "webm") return "video/webm";
   return "application/octet-stream";
+}
+
+std::string ArfsWriter::createManifest(const artools::crypto::PEM &wallet,
+                                       const std::string &driveId,
+                                       const std::string &folderId,
+                                       const std::string &host,
+                                       const std::string &port,
+                                       const std::string &password) {
+  // 1. Load the drive state to get the files and their data transaction ids.
+  DriveReader reader(wallet, host, port);
+  auto state = reader.readDrive(driveId, password);
+
+  // The target folder: the given folder, or the drive root when empty.
+  const std::string targetFolder =
+      folderId.empty() ? state.drive.rootFolderId : folderId;
+
+  // 2. Collect the files under the target folder (recursively). Build a map
+  //    of folder id -> set of descendant folder ids so we can tell whether a
+  //    file belongs to the target subtree.
+  std::map<std::string, std::vector<std::string>> children;
+  for (const auto &[id, f] : state.folders)
+    children[f.parentFolderId].push_back(id);
+
+  std::set<std::string> subtree;
+  std::function<void(const std::string &)> collect = [&](const std::string &id) {
+    subtree.insert(id);
+    for (const auto &child : children[id]) collect(child);
+  };
+  collect(targetFolder);
+
+  // 3. Build the path map: relative path (within the target folder) -> data
+  //    transaction id.
+  std::map<std::string, std::string> paths;
+  for (const auto &[fileId, file] : state.files) {
+    if (file.dataTxId.empty()) continue;
+    if (subtree.count(file.parentFolderId) == 0) continue;
+
+    // Build the relative path by walking up the folder tree until we reach
+    // the target folder.
+    std::vector<std::string> segments;
+    std::string curFolder = file.parentFolderId;
+    while (!curFolder.empty() && curFolder != targetFolder) {
+      auto it = state.folders.find(curFolder);
+      if (it == state.folders.end()) break;
+      segments.push_back(it->second.name);
+      curFolder = it->second.parentFolderId;
+    }
+    std::reverse(segments.begin(), segments.end());
+    segments.push_back(file.name);
+
+    std::string relPath;
+    for (std::size_t i = 0; i < segments.size(); ++i) {
+      if (i > 0) relPath += "/";
+      relPath += segments[i];
+    }
+    paths[relPath] = file.dataTxId;
+  }
+
+  // 4. Build the manifest JSON (no index, no fallback — used purely to list
+  //    a folder's contents).
+  rapidjson::Document doc;
+  doc.SetObject();
+  rapidjson::Document::AllocatorType &alloc = doc.GetAllocator();
+  doc.AddMember("manifest", rapidjson::Value("arweave/paths", alloc), alloc);
+  doc.AddMember("version", rapidjson::Value("0.2.0", alloc), alloc);
+
+  rapidjson::Value pathsObj(rapidjson::kObjectType);
+  for (const auto &[relPath, txId] : paths) {
+    rapidjson::Value entry(rapidjson::kObjectType);
+    entry.AddMember("id", rapidjson::Value(txId.c_str(), alloc), alloc);
+    pathsObj.AddMember(rapidjson::Value(relPath.c_str(), alloc), entry, alloc);
+  }
+  doc.AddMember("paths", pathsObj, alloc);
+
+  rapidjson::StringBuffer buffer;
+  rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+  doc.Accept(writer);
+  std::string manifestJson = buffer.GetString();
+
+  // 5. Upload the manifest as a DataItem with the manifest content type.
+  std::vector<DataItem::Tag> manifestTags = {
+      {tags::kContentType, tags::kContentTypeManifest},
+      {tags::kUnixTime, std::to_string(unixTime())},
+  };
+  DataItem::BinaryContainer_t manifestBytes(manifestJson.begin(),
+                                            manifestJson.end());
+  return _upload.upload(wallet, manifestBytes, manifestTags);
+}
+
+std::string ArfsWriter::uploadFolder(const artools::crypto::PEM &wallet,
+                                     const std::string &driveId,
+                                     const std::string &localPath,
+                                     const std::string &parentFolderId,
+                                     const std::string &rootFolderId,
+                                     bool isPrivate,
+                                     const std::string &password) {
+  namespace fs = std::filesystem;
+
+  // 1. Create a folder for the local directory's name.
+  std::string folderName = fs::path(localPath).filename().string();
+  if (folderName.empty()) folderName = localPath;
+  std::string folderId = createFolder(wallet, driveId, folderName,
+                                      parentFolderId, rootFolderId, isPrivate,
+                                      password);
+
+  // 2. Recursively walk the directory: create subfolders and upload files.
+  for (const auto &entry : fs::directory_iterator(localPath)) {
+    if (entry.is_directory()) {
+      uploadFolder(wallet, driveId, entry.path().string(), folderId,
+                   rootFolderId, isPrivate, password);
+    } else if (entry.is_regular_file()) {
+      // Read the file data.
+      std::ifstream in(entry.path(), std::ios::binary);
+      if (!in) continue;
+      BinaryContainer_t data((std::istreambuf_iterator<char>(in)),
+                             std::istreambuf_iterator<char>());
+      createFile(wallet, driveId, folderId, entry.path().filename().string(),
+                 data, contentTypeForName(entry.path().filename().string()),
+                 isPrivate, password);
+    }
+  }
+
+  return folderId;
 }
 
 } // namespace arfs

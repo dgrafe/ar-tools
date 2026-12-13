@@ -26,6 +26,11 @@ js-human-crypto-keys).
   shared between `ar-drive` and `ar-fuse`.
 - **ArFS write path**: create public and private drives and upload their
   metadata to the ArDrive Turbo service as ANS-104 DataItems.
+- **FUSE filesystem (`ar-fuse`)**: a first-class design goal, not an
+  afterthought. `ar-fuse` mounts an ArFS drive as a local filesystem so you can
+  browse, read, and write a drive with ordinary tools (`ls`, `cat`, `cp`,
+  `mkdir`). It shares the read/write path and caches with `ar-drive`, so the
+  CLI and the filesystem behave identically.
 
 ## Project Structure
 
@@ -383,7 +388,9 @@ ar-drive <command> [global options]
 | `create-drive <name> [--private] [--password <pw>]` | Creates a new drive (public or private) |
 | `create-folder <drive-id> <name> [--parent <folder-id>] [--password <pw>]` | Creates a folder inside a drive |
 | `create-snapshot <drive-id> [--password <pw>]` | Creates a snapshot of a drive |
+| `create-manifest <drive-id> [--folder <folder-id>] [--password <pw>]` | Creates a path manifest for a folder |
 | `upload <drive-id> <path> [--parent <folder-id>] [--content-type <type>] [--password <pw>]` | Uploads a file to a drive |
+| `upload-folder <drive-id> <path> [--parent <folder-id>] [--password <pw>]` | Recursively uploads a directory to a drive |
 | `help` | Shows the help |
 | `version` | Shows the version |
 
@@ -709,6 +716,33 @@ one with the same name updates it.
 
 > **Note**: After uploading, run `sync` to refresh the drive-state cache so
 > `list-files`/`download` see the new file (they read the cached state).
+
+### Uploading folders (`upload-folder`)
+
+The `upload-folder` command recursively uploads a local directory to a drive.
+It creates a folder for each subdirectory and uploads each file, preserving
+the directory structure.
+
+```
+ar-drive upload-folder <drive-id> <path> [--parent <folder-id>] [--password <pw>]
+```
+
+| Option | Description |
+|---|---|
+| `<drive-id>` | The drive's UUID |
+| `<path>` | The local directory to upload |
+| `--parent <folder-id>` | The parent folder's UUID; without it, the folder is uploaded to the drive root |
+| `--password <pw>` | The drive password (required for private drives) |
+
+`upload-folder` always needs a wallet (to sign the DataItems). On success it
+prints the id of the created top-level folder:
+
+```
+Uploaded folder '/tmp/test-upload-folder' (f69a53c6-6898-46ca-b2be-092c273e681d) [private]
+```
+
+`ar-fuse` supports the same via `cp -r`: copying a directory into the mount
+creates the folders (`mkdir`) and uploads the files (`create`/`write`/`release`).
 
 ### Reading ArFS drives (`arfs::DriveReader`)
 

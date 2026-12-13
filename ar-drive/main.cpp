@@ -72,7 +72,9 @@ void printUsage(const char *prog) {
             << "  create-drive    create a new drive (public or private)\n"
             << "  create-folder   create a folder inside a drive\n"
             << "  create-snapshot create a snapshot of a drive\n"
+            << "  create-manifest create a path manifest for a folder\n"
             << "  upload          upload a file to a drive\n"
+            << "  upload-folder   recursively upload a directory to a drive\n"
             << "  help            show this help\n"
             << "  version         show the version\n\n"
             << "Global options (select the wallet source):\n"
@@ -274,6 +276,12 @@ artools::wallet::WalletInstance_t loadWallet(char **argv, int argc, int start) {
       // by the command handler.
       if (i + 1 >= argc)
         throw std::runtime_error("--file-id requires a value");
+      ++i;
+    } else if (opt == "--folder") {
+      // Command-specific option (create-manifest); skip its value here. It is
+      // parsed by the command handler.
+      if (i + 1 >= argc)
+        throw std::runtime_error("--folder requires a value");
       ++i;
     } else if (!opt.empty() && opt[0] == '-') {
       // Unknown option: report it.
@@ -1192,6 +1200,76 @@ int cmdCreateSnapshot(const artools::wallet::WalletInstance_t &wallet,
 }
 
 /**
+ * @brief Creates an Arweave path manifest for a folder's files.
+ *
+ * @param wallet the wallet
+ * @param argv   the argument vector
+ * @param argc   the number of arguments
+ * @param start  index of the first option
+ * @return       0 on success, non-zero on failure
+ */
+int cmdCreateManifest(const artools::wallet::WalletInstance_t &wallet,
+                      char **argv, int argc, int start) {
+  if (start >= argc)
+    throw std::runtime_error("create-manifest requires a <drive-id>");
+  std::string driveId = argv[start++];
+
+  std::string password, gateway, folderId;
+  for (int i = start; i < argc; ++i) {
+    std::string opt = argv[i];
+    if (opt == "--folder") {
+      if (i + 1 >= argc)
+        throw std::runtime_error("--folder requires a folder id");
+      folderId = argv[++i];
+    } else if (opt == "--password") {
+      if (i + 1 < argc && argv[i + 1][0] != '-') {
+        password = argv[++i];
+      } else {
+        std::cout << "Enter drive password: " << std::flush;
+        password = readSecretLine();
+      }
+    } else if (opt == "--gateway") {
+      if (i + 1 >= argc)
+        throw std::runtime_error("--gateway requires a value");
+      gateway = argv[++i];
+    } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
+      if (opt == "--mnemonic") {
+        if (i + 1 < argc && argv[i + 1][0] != '-') ++i;
+      } else {
+        if (i + 1 >= argc)
+          throw std::runtime_error(opt + " requires a file path");
+        ++i;
+      }
+    } else {
+      throw std::runtime_error("unknown option '" + opt + "'");
+    }
+  }
+
+  // create-manifest always needs a wallet (to sign the DataItems).
+  auto effective = effectiveWallet(wallet);
+
+  // Resolve the gateway host/port.
+  std::string host = artools::arfs::DriveReader::kHost;
+  std::string port = artools::arfs::DriveReader::kPort;
+  if (!gateway.empty()) parseGateway(gateway, host, port);
+
+  // Build the writer against the gateway (or the default Turbo endpoint).
+  artools::arfs::ArfsWriter writer;
+  if (!gateway.empty()) {
+    std::string gwHost, gwPort;
+    parseGateway(gateway, gwHost, gwPort);
+    writer = artools::arfs::ArfsWriter(gwHost, gwPort);
+  }
+
+  std::string manifestTxId = writer.createManifest(
+      effective->getPEM(), driveId, folderId, host, port, password);
+
+  std::cout << "Created manifest '" << manifestTxId << "' for drive " << driveId
+            << std::endl;
+  return 0;
+}
+
+/**
  * @brief Uploads a file to a drive.
  *
  * @param wallet the wallet
@@ -1286,6 +1364,79 @@ int cmdUpload(const artools::wallet::WalletInstance_t &wallet, char **argv,
   return 0;
 }
 
+/**
+ * @brief Recursively uploads a local directory to a drive.
+ *
+ * @param wallet the wallet
+ * @param argv   the argument vector
+ * @param argc   the number of arguments
+ * @param start  index of the first option
+ * @return       0 on success, non-zero on failure
+ */
+int cmdUploadFolder(const artools::wallet::WalletInstance_t &wallet,
+                    char **argv, int argc, int start) {
+  if (start >= argc)
+    throw std::runtime_error("upload-folder requires a <drive-id>");
+  std::string driveId = argv[start++];
+  if (start >= argc)
+    throw std::runtime_error("upload-folder requires a <path>");
+  std::string path = argv[start++];
+
+  std::string password, gateway, parentFolderId;
+  for (int i = start; i < argc; ++i) {
+    std::string opt = argv[i];
+    if (opt == "--parent") {
+      if (i + 1 >= argc)
+        throw std::runtime_error("--parent requires a folder id");
+      parentFolderId = argv[++i];
+    } else if (opt == "--password") {
+      if (i + 1 < argc && argv[i + 1][0] != '-') {
+        password = argv[++i];
+      } else {
+        std::cout << "Enter drive password: " << std::flush;
+        password = readSecretLine();
+      }
+    } else if (opt == "--gateway") {
+      if (i + 1 >= argc)
+        throw std::runtime_error("--gateway requires a value");
+      gateway = argv[++i];
+    } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
+      if (opt == "--mnemonic") {
+        if (i + 1 < argc && argv[i + 1][0] != '-') ++i;
+      } else {
+        if (i + 1 >= argc)
+          throw std::runtime_error(opt + " requires a file path");
+        ++i;
+      }
+    } else {
+      throw std::runtime_error("unknown option '" + opt + "'");
+    }
+  }
+
+  // upload-folder always needs a wallet (to sign the DataItems).
+  auto effective = effectiveWallet(wallet);
+
+  // Determine whether the drive is private by loading its state.
+  auto state = loadDriveState(effective, gateway, driveId, password);
+  bool isPrivate = (state.drive.privacy == artools::arfs::tags::kPrivacyPrivate);
+
+  // Build the writer against the gateway (or the default Turbo endpoint).
+  artools::arfs::ArfsWriter writer;
+  if (!gateway.empty()) {
+    std::string gwHost, gwPort;
+    parseGateway(gateway, gwHost, gwPort);
+    writer = artools::arfs::ArfsWriter(gwHost, gwPort);
+  }
+
+  std::string folderId = writer.uploadFolder(
+      effective->getPEM(), driveId, path, parentFolderId,
+      state.drive.rootFolderId, isPrivate, password);
+
+  std::cout << "Uploaded folder '" << path << "' (" << folderId << ")"
+            << (isPrivate ? " [private]" : " [public]") << std::endl;
+  return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1335,8 +1486,12 @@ int main(int argc, char **argv) {
       return cmdCreateFolder(wallet, argv, argc, 2);
     if (command == "create-snapshot")
       return cmdCreateSnapshot(wallet, argv, argc, 2);
+    if (command == "create-manifest")
+      return cmdCreateManifest(wallet, argv, argc, 2);
     if (command == "upload")
       return cmdUpload(wallet, argv, argc, 2);
+    if (command == "upload-folder")
+      return cmdUploadFolder(wallet, argv, argc, 2);
 
     std::cerr << "Error: unknown command '" << command << "'\n";
     printUsage(argv[0]);

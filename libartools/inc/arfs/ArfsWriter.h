@@ -149,6 +149,54 @@ public:
                          const std::string &fileId = "");
 
   /**
+   * @brief Creates an Arweave path manifest for a folder's files.
+   *
+   * Builds a manifest that maps each file's relative path (within the folder)
+   * to its data transaction id, so a gateway can serve the folder's files at
+   * arweave.net/{manifest-tx-id}/{path}. No index or fallback is set — the
+   * manifest is used purely to list a folder's contents.
+   *
+   * @param wallet   the owning wallet
+   * @param driveId  the drive's UUID
+   * @param folderId the folder whose files are listed (empty for the drive
+   *                 root)
+   * @param host     the gateway hostname
+   * @param port     the gateway port
+   * @param password the drive password (for private drives)
+   * @return         the manifest transaction id
+   * @throws std::runtime_error if signing or upload fails
+   */
+  std::string createManifest(const artools::crypto::PEM &wallet,
+                             const std::string &driveId,
+                             const std::string &folderId,
+                             const std::string &host, const std::string &port,
+                             const std::string &password);
+
+  /**
+   * @brief Recursively uploads a local directory to a drive.
+   *
+   * Walks the local directory, creating a folder for each subdirectory and
+   * uploading each file via createFile. Returns the id of the top-level
+   * folder created (or the parent folder if the directory is empty).
+   *
+   * @param wallet         the owning wallet
+   * @param driveId        the drive's UUID
+   * @param localPath      the local directory to upload
+   * @param parentFolderId the parent folder's UUID (empty for the drive root)
+   * @param rootFolderId   the drive's root folder UUID
+   * @param isPrivate      whether the drive is private
+   * @param password       the drive password (required for private drives)
+   * @return               the id of the created top-level folder
+   * @throws std::runtime_error if signing or upload fails
+   */
+  std::string uploadFolder(const artools::crypto::PEM &wallet,
+                           const std::string &driveId,
+                           const std::string &localPath,
+                           const std::string &parentFolderId,
+                           const std::string &rootFolderId, bool isPrivate,
+                           const std::string &password);
+
+  /**
    * @brief Derives a MIME type from a file name's extension.
    *
    * Used to set the data transaction's Content-Type tag when uploading a file
