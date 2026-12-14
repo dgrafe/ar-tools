@@ -18,6 +18,7 @@
 #include "arfs/DriveReader.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <stdexcept>
 
 #include <rapidjson/document.h>
@@ -605,7 +606,15 @@ Snapshot DriveReader::fetchSnapshot(const std::string &driveId) {
   snap.snapshotId = Tags::get(newest->tags, tags::kSnapshotId);
   snap.driveId = driveId;
   snap.blockStart = 0;
-  snap.blockEnd = newest->blockHeight;
+  // The Block-End tag is the highest block height covered by the snapshot's
+  // rolled-up transactions. It is NOT the block height of the snapshot
+  // transaction itself (which is always >= Block-End). Using the transaction
+  // height here would overstate the covered range and cause readDrive() to
+  // skip transactions between Block-End and the snapshot's own height.
+  std::string blockEndStr = Tags::get(newest->tags, tags::kBlockEnd);
+  snap.blockEnd = blockEndStr.empty()
+                      ? newest->blockHeight
+                      : std::strtoull(blockEndStr.c_str(), nullptr, 10);
   snap.unixTime = newest->timestamp;
   return snap;
 }
@@ -1105,9 +1114,10 @@ DriveState DriveReader::readDrive(SnapshotCache *cache,
     cursor = lastEdge["cursor"].GetString();
   }
 
-  // 3. If no snapshot was cached, try to find one on the gateway and cache it
-  //    for future reads.
-  if (!cached && cache) {
+  // 3. Try to find a newer snapshot on the gateway and cache it for future
+  //    reads. SnapshotCache::put keeps only the newest snapshot (higher
+  //    Block-End), so a stale cached snapshot is replaced by a newer one.
+  if (cache) {
     try {
       Snapshot snap = fetchSnapshot(driveId);
       if (!snap.entries.empty()) cache->put(snap);
