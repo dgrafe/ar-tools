@@ -407,6 +407,52 @@ pending").
    Turbo balance: 0.412620266518 credits
    ```
 
+##### On-chain credit destination
+
+When you send a crypto payment to a Turbo receive address, the credits are
+credited to the **sender** of the payment by default. To credit a **different**
+Turbo account (e.g. an Arweave wallet), the transaction itself must carry the
+target Arweave address as extra on-chain data. The exact mechanism depends on
+the chain:
+
+**1. Solana (`solana` / `solana-usdc`) — via the SPL Memo**
+
+- **On-chain embedding:** Add an instruction of the SPL Memo program to the
+  Solana transaction with the exact text
+  `turboCreditDestinationAddress=<your_arweave_address>`.
+- **Evaluation by Turbo:** The payment service loads the full transaction from
+  the Solana RPC, parses the instructions and extracts the Arweave address
+  behind `turboCreditDestinationAddress=` with a regex/parser.
+- **Validation & credit:** The service checks that the string is a valid
+  Arweave address (a 43-character base64url string) and credits the Winston
+  credits directly to that Arweave account. If the memo is missing, the
+  credits land on the Turbo account of the Solana sender address instead.
+
+**2. EVM chains (`base-usdc`, `base-eth`, `ethereum`, `polygon`) — via calldata**
+
+- **Appending to the transaction data (`data`):** On EVM-compatible networks
+  the mapping works analogously via the `data` field (calldata) of the
+  transaction.
+- **Native transfers (ETH / POL):** For a native coin transfer to the Turbo
+  treasury address, the target address
+  (`turboCreditDestinationAddress=<your_arweave_address>`, or the hex-encoded
+  address depending on the SDK version) is written directly into the `data`
+  field of the transaction.
+- **ERC-20 token transfers (e.g. USDC on Base):** Since the `data` field
+  already contains the `transfer(address,uint256)` function call, the Turbo
+  SDK appends the UTF-8-encoded string
+  `turboCreditDestinationAddress=<your_arweave_address>` as extra bytes at the
+  **end** of the regular ERC-20 calldata. EVM token contracts ignore excess
+  calldata bytes on `transfer`, but the Turbo payment service reads them when
+  verifying the `tx_id`.
+
+> **Important**: The `claim-payment` command posts the transaction id to the
+> payment service, but it **cannot** change the credit destination. The
+> destination is determined solely by the transaction itself (the sender, or
+> the address named in the memo/calldata). Always include the
+> `turboCreditDestinationAddress=<your_arweave_address>` data in the payment
+> transaction so the credits land on the intended Arweave wallet.
+
 ### Topping up Turbo credits (`protocol::TopUpTurbo`)
 
 The `protocol::TopUpTurbo` helper tops up the ArDrive Turbo (winc) credit
