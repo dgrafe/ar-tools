@@ -283,6 +283,12 @@ artools::wallet::WalletInstance_t loadWallet(char **argv, int argc, int start) {
       if (i + 1 >= argc)
         throw std::runtime_error("--folder requires a value");
       ++i;
+    } else if (opt == "--parent") {
+      // Command-specific option (create-folder/upload/upload-folder); skip its
+      // value here. It is parsed by the command handler.
+      if (i + 1 >= argc)
+        throw std::runtime_error("--parent requires a folder id");
+      ++i;
     } else if (!opt.empty() && opt[0] == '-') {
       // Unknown option: report it.
       throw std::runtime_error("unknown global option '" + opt + "'");
