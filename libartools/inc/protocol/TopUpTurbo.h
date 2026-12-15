@@ -35,10 +35,12 @@ namespace protocol {
  * posting the transaction id to the Turbo payment service.
  *
  * The flow is:
- *   1. Build and submit a v2 token-transfer transaction of `quantity` Winston
- *      to the Turbo Arweave address (kTurboAddress).
- *   2. Remember the transaction id.
- *   3. POST /v1/account/balance/arweave with {"tx_id": "<id>"} to the Turbo
+ *   1. Query the Turbo payment service's Arweave receive address via
+ *      GET /v1/info (unless an explicit address is given).
+ *   2. Build and submit a v2 token-transfer transaction of `quantity` Winston
+ *      to that address.
+ *   3. Remember the transaction id.
+ *   4. POST /v1/account/balance/arweave with {"tx_id": "<id>"} to the Turbo
  *      payment service (payment.ardrive.io), which reads the transaction from
  *      the chain, verifies it pays the service, prices it and credits the
  *      sender's Turbo account.
@@ -50,10 +52,6 @@ class TopUpTurbo {
 public:
   using BinaryContainer_t = artools::types::BinaryContainer_t;
 
-  // The ArDrive Turbo payment service's Arweave address (from GET /info).
-  static constexpr const char *kTurboAddress =
-      "JNC6vBhjHY1EPwV3pEeNmrsgFMxH5d38_LHsZ7jful8";
-
   // The Turbo payment service host/port.
   static constexpr const char *kHost = "payment.ardrive.io";
   static constexpr const char *kPort = "443";
@@ -61,8 +59,9 @@ public:
   /**
    * @brief Constructs a Turbo top-up from a wallet instance.
    *
-   * Uses the default Turbo service (payment.ardrive.io:443) and the default
-   * Arweave gateway (arweave.net:443) for submitting the transaction.
+   * Queries the Turbo payment service's Arweave receive address dynamically
+   * via GET /v1/info, then uses the default Arweave gateway (arweave.net:443)
+   * for submitting the transaction.
    *
    * @param wallet   the wallet that pays for the top-up
    * @param quantity the amount to send, in Winston
@@ -75,18 +74,24 @@ public:
   /**
    * @brief Constructs a Turbo top-up against custom services.
    *
+   * Queries the Turbo payment service's Arweave receive address dynamically
+   * via GET /v1/info (unless an explicit address is given).
+   *
    * @param wallet       the wallet that pays for the top-up
    * @param quantity     the amount to send, in Winston
    * @param turboHost    the Turbo payment service hostname
    * @param turboPort    the Turbo payment service port as a string
    * @param gatewayHost  the Arweave gateway hostname
    * @param gatewayPort  the Arweave gateway port as a string
+   * @param turboAddress optional explicit Turbo Arweave address; when empty,
+   *                     it is queried from the payment service
    * @throws std::runtime_error if the transaction cannot be built, submitted
    *         or claimed
    */
   TopUpTurbo(artools::wallet::WalletInstance &wallet, std::uint64_t quantity,
              const std::string &turboHost, const std::string &turboPort,
-             const std::string &gatewayHost, const std::string &gatewayPort);
+             const std::string &gatewayHost, const std::string &gatewayPort,
+             const std::string &turboAddress = "");
 
   /**
    * @brief Returns the id of the submitted AR transaction.
@@ -108,6 +113,12 @@ public:
    * @return true if the transaction was credited or is pending
    */
   bool isAccepted() const { return _accepted; }
+
+  /**
+   * @brief Returns the Turbo Arweave address the top-up was sent to.
+   * @return the receive address
+   */
+  std::string getTurboAddress() const { return _turboAddress; }
 
   /**
    * @brief Builds the JSON body for the claim request.
@@ -135,6 +146,7 @@ public:
 private:
   std::string _transactionId;
   std::string _message;
+  std::string _turboAddress;
   bool _accepted = false;
 };
 

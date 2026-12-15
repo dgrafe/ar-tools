@@ -108,6 +108,8 @@ set(ARTOOLS_SOURCES
     libartools/src/arfs/DriveCache.cpp
     libartools/src/protocol/GetBalance.cpp
     libartools/src/protocol/GetTurboBalance.cpp
+    libartools/src/protocol/GetPaymentAddresses.cpp
+    libartools/src/protocol/ClaimPayment.cpp
     libartools/src/protocol/GetTxAnchor.cpp
     libartools/src/protocol/GetPrice.cpp
     libartools/src/protocol/TopUpTurbo.cpp

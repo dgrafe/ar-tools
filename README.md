@@ -20,6 +20,10 @@ js-human-crypto-keys).
   mutually convertible.
 - **Network access**: TLS client for requests to Arweave gateways (balance
   queries, transaction anchors, transaction prices, token transfers).
+- **Turbo payments**: top up ArDrive Turbo credits by converting AR
+  (`top-up-turbo`) or by claiming a crypto payment sent to one of the Turbo
+  payment service's receive addresses (`claim-payment`). The receive
+  addresses are queried dynamically (`payment-addresses`).
 - **ArFS read path**: list drives, inspect drive metadata, list files and
   folders, download and decrypt file data, and sync a drive's state to a local
   cache. Reads are accelerated by persisted drive-state and snapshot caches
@@ -162,6 +166,8 @@ ar-wallet <command> [global options]
 | `address` | Prints the wallet address |
 | `send --target <addr> --quantity <amt> [--unit <unit>]` | Sends AR tokens to another wallet |
 | `top-up-turbo --quantity <amt> [--unit <unit>]` | Tops up ArDrive Turbo credits with AR |
+| `payment-addresses` | Prints the Turbo payment service's crypto receive addresses |
+| `claim-payment --token <token> --tx-id <id>` | Claims a payment made to a Turbo crypto address |
 | `create-pem --out <path> [--force]` | Creates a new wallet and saves it as PEM |
 | `create-jwk --out <path> [--force]` | Creates a new wallet and saves it as JWK |
 | `create-mnemonic` | Creates a new wallet and prints mnemonic + address |
@@ -226,6 +232,12 @@ ar-wallet top-up-turbo --quantity 1.1
 
 # Top up 500000000000 Winston of Turbo credits
 ar-wallet top-up-turbo --quantity 500000000000 --unit winston
+
+# Show the Turbo payment service's crypto receive addresses
+ar-wallet payment-addresses
+
+# Claim a payment made to a Turbo crypto address (e.g. USDC on Base)
+ar-wallet claim-payment --token base-usdc --tx-id <transaction-id>
 
 # Load a wallet from a mnemonic (interactive input)
 ar-wallet address --mnemonic
@@ -294,11 +306,26 @@ ar-wallet send --target <address> --quantity <amount> [--unit <unit>]
 > It requires the wallet to hold sufficient balance to cover the amount plus
 > the transaction fee.
 
-### Topping up Turbo credits (`top-up-turbo`)
+### Topping up Turbo credits
 
-The `top-up-turbo` command tops up the ArDrive Turbo (winc) credit balance
-with AR. It sends the given amount to the Turbo payment service's Arweave
-address and claims the resulting credits (see `protocol::TopUpTurbo` below).
+The ArDrive Turbo (winc) credit balance can be topped up in **two ways**:
+
+1. **Convert existing AR tokens** — send AR from an Arweave wallet to the
+   Turbo payment service's Arweave address (`top-up-turbo`).
+2. **Claim a crypto transaction** — send a supported crypto token (e.g. USDC
+   on Base) to one of the Turbo payment service's receive addresses, then
+   claim the transaction (`claim-payment`).
+
+Both paths credit the sender's Turbo account. The receive addresses are
+advertised dynamically by the payment service via `GET /v1/info` and can be
+shown with `payment-addresses`.
+
+#### Option 1: Convert existing AR tokens (`top-up-turbo`)
+
+The `top-up-turbo` command converts AR from the wallet into Turbo credits. It
+resolves the Turbo Arweave receive address dynamically from the payment
+service, sends the given amount to it, and claims the resulting credits (see
+`protocol::TopUpTurbo` below).
 
 ```
 ar-wallet top-up-turbo --quantity <amount> [--unit <unit>]
@@ -314,18 +341,85 @@ ar-wallet top-up-turbo --quantity <amount> [--unit <unit>]
 > transaction and claims the credits. It requires the wallet to hold
 > sufficient balance to cover the amount plus the transaction fee.
 
+#### Option 2: Claim a crypto transaction (`claim-payment`)
+
+The `claim-payment` command claims a payment that was sent to one of the
+Turbo payment service's crypto receive addresses. After sending a supported
+token (e.g. USDC on Base) to the advertised address, the transaction id is
+posted to the payment service so the credits are credited.
+
+```
+ar-wallet claim-payment --token <token> --tx-id <id>
+```
+
+| Option | Description |
+|---|---|
+| `--token <token>` | Token type (e.g. `arweave`, `base-usdc`, `ethereum`, `solana`) |
+| `--tx-id <id>` | The transaction id of the payment (required) |
+| `--gateway <host[:port]>` | Custom Turbo payment service (default: `payment.ardrive.io:443`) |
+
+The service reads the transaction from the token's chain, verifies it pays
+the service, prices it and credits the sender (or the address named in the
+payment's credit-destination memo/tag). The claim is accepted when the
+service returns HTTP 200 ("Transaction credited") or 202 ("Transaction
+pending").
+
+##### Example: Top up with USDC on Base
+
+1. **Show the receive addresses** to find the Base USDC address:
+
+   ```
+   ar-wallet payment-addresses
+   ```
+
+   Output (excerpt):
+
+   ```
+   base-usdc: 0x6A0A10FFD285c971B841bee8892878c0d583Bf67
+   ```
+
+2. **Send USDC on Base** to the advertised `base-usdc` address from a wallet
+   that holds USDC on Base. The transaction must contain exactly one
+   `transfer`/`transferChecked` of the USDC mint into the associated token
+   account derived from the Turbo address, and the recipient's balance delta
+   must equal the instruction amount.
+
+3. **Claim the transaction** by posting its id to the payment service:
+
+   ```
+   ar-wallet claim-payment --token base-usdc --tx-id <transaction-id>
+   ```
+
+   Output:
+
+   ```
+   claim: Transaction credited
+   ```
+
+4. **Verify the balance**:
+
+   ```
+   ar-wallet balance
+   ```
+
+   ```
+   AR balance: 1.23456 AR
+   Turbo balance: 0.412620266518 credits
+   ```
+
 ### Topping up Turbo credits (`protocol::TopUpTurbo`)
 
 The `protocol::TopUpTurbo` helper tops up the ArDrive Turbo (winc) credit
 balance with AR. It performs the following steps automatically:
 
-1. Fetches the current transaction anchor (`GET /tx_anchor`) and fee
+1. Resolves the Turbo Arweave receive address dynamically from the payment
+   service (`GET /v1/info`), unless an explicit address is given.
+2. Fetches the current transaction anchor (`GET /tx_anchor`) and fee
    (`GET /price/0/<turbo-address>`) from the Arweave gateway.
-2. Builds and submits a signed **v2** token-transfer transaction of the given
-   quantity (in Winston) to the Turbo payment service's Arweave address
-   (`JNC6vBhjHY1EPwV3pEeNmrsgFMxH5d38_LHsZ7jful8`).
-3. Remembers the transaction id.
-4. Claims the credits by posting the transaction id to the Turbo payment
+3. Builds and submits a signed **v2** token-transfer transaction of the given
+   quantity (in Winston) to the resolved Turbo Arweave address.
+4. Remembers the transaction id.
+5. Claims the credits by posting the transaction id to the Turbo payment
    service (`POST /v1/account/balance/arweave` with `{"tx_id": "<id>"}`),
    which reads the transaction from the chain, verifies it pays the service,
    prices it and credits the sender's Turbo account.
@@ -339,6 +433,41 @@ std::cout << "claim: " << topUp.getMessage() << std::endl;
 
 The claim is accepted when the service returns HTTP 200 ("Transaction
 credited") or 202 ("Transaction pending").
+
+### Claiming a crypto payment (`protocol::ClaimPayment`)
+
+The `protocol::ClaimPayment` helper claims a payment that was sent to one of
+the Turbo payment service's crypto receive addresses. It posts the
+transaction id to the payment service so the credits are credited:
+
+1. Builds the JSON body `{"tx_id": "<id>"}`.
+2. Posts it to `POST /v1/account/balance/{token}` on the Turbo payment
+   service.
+3. The service reads the transaction from the token's chain, verifies it pays
+   the service, prices it and credits the sender (or the address named in the
+   payment's credit-destination memo/tag).
+
+```cpp
+artools::protocol::ClaimPayment claim("base-usdc", "transaction-id");
+std::cout << "claim: " << claim.getMessage() << std::endl;
+```
+
+The claim is accepted when the service returns HTTP 200 ("Transaction
+credited") or 202 ("Transaction pending").
+
+### Payment receive addresses (`protocol::GetPaymentAddresses`)
+
+The `protocol::GetPaymentAddresses` helper queries the Turbo payment service
+for the crypto receive addresses it accepts for top-ups. It issues a
+`GET /v1/info` request and parses the `addresses` object, which maps each
+supported token (e.g. `arweave`, `ethereum`, `solana`, `base-usdc`) to the
+wallet address that must be paid to top up Turbo credits.
+
+```cpp
+artools::protocol::GetPaymentAddresses info;
+std::string baseUsdc = info.getAddress("base-usdc");
+std::string gateway = info.getGateway(); // e.g. "https://turbo-gateway.com"
+```
 
 ### ArFS Drives (`arfs::Drives`)
 

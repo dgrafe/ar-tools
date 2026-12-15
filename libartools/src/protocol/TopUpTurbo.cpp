@@ -23,6 +23,7 @@
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 
+#include "protocol/GetPaymentAddresses.h"
 #include "protocol/GetPrice.h"
 #include "protocol/GetTxAnchor.h"
 
@@ -38,24 +39,37 @@ TopUpTurbo::TopUpTurbo(artools::wallet::WalletInstance &wallet,
                        std::uint64_t quantity, const std::string &turboHost,
                        const std::string &turboPort,
                        const std::string &gatewayHost,
-                       const std::string &gatewayPort) {
+                       const std::string &gatewayPort,
+                       const std::string &turboAddress) {
 
-  // 1. Fetch the replay-protection anchor and the transaction fee for a pure
+  // 1. Resolve the Turbo Arweave receive address. When no explicit address is
+  //    given, query it dynamically from the payment service (GET /v1/info)
+  //    instead of relying on a hard-coded value.
+  _turboAddress = turboAddress;
+  if (_turboAddress.empty()) {
+    GetPaymentAddresses info(turboHost, turboPort);
+    _turboAddress = info.getAddress("arweave");
+    if (_turboAddress.empty())
+      throw std::runtime_error(
+          "TopUpTurbo: payment service did not advertise an arweave address");
+  }
+
+  // 2. Fetch the replay-protection anchor and the transaction fee for a pure
   //    token transfer to the Turbo address.
   GetTxAnchor anchor(gatewayHost, gatewayPort);
-  GetPrice price(0, kTurboAddress, gatewayHost, gatewayPort);
+  GetPrice price(0, _turboAddress, gatewayHost, gatewayPort);
   const std::uint64_t fee = price.getPrice();
 
-  // 2. Build and submit the signed v2 token-transfer transaction to the
+  // 3. Build and submit the signed v2 token-transfer transaction to the
   //    Turbo Arweave address.
-  Transaction tx(wallet, kTurboAddress, quantity, fee, anchor.getAnchor());
+  Transaction tx(wallet, _turboAddress, quantity, fee, anchor.getAnchor());
   const bool submitted = tx.submit(gatewayHost, gatewayPort);
   if (!submitted)
     throw std::runtime_error("TopUpTurbo: transaction submission failed");
 
   _transactionId = tx.getId();
 
-  // 3. Claim the credits by posting the transaction id to the Turbo payment
+  // 4. Claim the credits by posting the transaction id to the Turbo payment
   //    service.
   std::string body = buildClaimBody(_transactionId);
   std::string request =

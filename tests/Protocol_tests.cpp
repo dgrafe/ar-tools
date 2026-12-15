@@ -18,6 +18,7 @@
 #include <gtest/gtest.h>
 
 #include <arfs/Drives.h>
+#include <protocol/ClaimPayment.h>
 #include <protocol/GetBalance.h>
 #include <protocol/GetPrice.h>
 #include <protocol/GetTurboBalance.h>
@@ -93,6 +94,25 @@ TEST(Protocol_tests, TopUpTurbo_parseMessage) {
   // Missing field returns empty.
   EXPECT_EQ(artools::protocol::TopUpTurbo::parseMessage(R"({})"), "");
   EXPECT_EQ(artools::protocol::TopUpTurbo::parseMessage("not json"), "");
+}
+
+TEST(Protocol_tests, ClaimPayment_buildClaimBody) {
+  std::string body =
+      artools::protocol::ClaimPayment::buildClaimBody("tx123");
+  EXPECT_NE(body.find("tx_id"), std::string::npos);
+  EXPECT_NE(body.find("tx123"), std::string::npos);
+}
+
+TEST(Protocol_tests, ClaimPayment_parseMessage) {
+  EXPECT_EQ(artools::protocol::ClaimPayment::parseMessage(
+                R"({"message":"Transaction credited"})"),
+            "Transaction credited");
+  EXPECT_EQ(artools::protocol::ClaimPayment::parseMessage(
+                R"({"message":"Transaction pending"})"),
+            "Transaction pending");
+  // Missing field returns empty.
+  EXPECT_EQ(artools::protocol::ClaimPayment::parseMessage(R"({})"), "");
+  EXPECT_EQ(artools::protocol::ClaimPayment::parseMessage("not json"), "");
 }
 
 // ArFS drive helper tests (no network access).

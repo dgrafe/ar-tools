@@ -28,7 +28,9 @@
 #include <crypto/bip39.h>
 #include <crypto/jwk.h>
 #include <crypto/pem.h>
+#include <protocol/ClaimPayment.h>
 #include <protocol/GetBalance.h>
+#include <protocol/GetPaymentAddresses.h>
 #include <protocol/GetPrice.h>
 #include <protocol/GetTurboBalance.h>
 #include <protocol/GetTxAnchor.h>
@@ -65,6 +67,10 @@ void printUsage(const char *prog) {
             << "  address         print the wallet address\n"
             << "  send            send AR tokens to another wallet\n"
             << "  top-up-turbo    top up ArDrive Turbo credits with AR\n"
+            << "  payment-addresses print the Turbo payment service's crypto "
+               "receive addresses\n"
+            << "  claim-payment   claim a payment made to a Turbo crypto "
+               "address\n"
             << "  create-pem      create a new wallet and save it as PEM "
                "(--out <path>)\n"
             << "  create-jwk      create a new wallet and save it as JWK "
@@ -119,6 +125,17 @@ void printCommandUsage(const char *prog, const std::string &command) {
               << "  --quantity <amount> amount to send in AR (e.g. 1.5)\n"
               << "  --unit <unit>       optional unit: AR (default) or "
                  "winston\n";
+  } else if (command == "payment-addresses") {
+    std::cerr << "Usage: " << prog << " payment-addresses [global options]\n"
+              << "Prints the crypto receive addresses the Turbo payment "
+                 "service accepts for top-ups.\n";
+  } else if (command == "claim-payment") {
+    std::cerr << "Usage: " << prog
+              << " claim-payment --token <token> --tx-id <id> [global "
+                 "options]\n"
+              << "Claims a payment made to a Turbo crypto receive address.\n"
+              << "  --token <token>  token type (e.g. arweave, base-usdc)\n"
+              << "  --tx-id <id>     the transaction id of the payment\n";
   } else if (command == "create-pem") {
     std::cerr << "Usage: " << prog << " create-pem --out <path> [--force]\n"
               << "Creates a new wallet and saves it as a PEM file.\n"
@@ -505,9 +522,18 @@ int cmdTopUpTurbo(const artools::wallet::WalletInstance_t &wallet, char **argv,
   }
 
   // Top up the Turbo balance: send AR to the Turbo address and claim the
-  // credits. Pre-check the balance before signing: the amount plus the
-  // transaction fee must be covered.
-  artools::protocol::GetPrice price(0, artools::protocol::TopUpTurbo::kTurboAddress);
+  // credits. Resolve the Turbo Arweave receive address dynamically from the
+  // payment service, then pre-check the balance before signing: the amount
+  // plus the transaction fee must be covered.
+  artools::protocol::GetPaymentAddresses info;
+  if (!host.empty())
+    info = artools::protocol::GetPaymentAddresses(host, port);
+  const std::string turboAddress = info.getAddress("arweave");
+  if (turboAddress.empty())
+    throw std::runtime_error(
+        "payment service did not advertise an arweave address");
+
+  artools::protocol::GetPrice price(0, turboAddress);
   const std::uint64_t fee = price.getPrice();
   const std::uint64_t balance = wallet->getBalance();
   if (balance < quantityWinston + fee)
@@ -518,9 +544,112 @@ int cmdTopUpTurbo(const artools::wallet::WalletInstance_t &wallet, char **argv,
 
   artools::protocol::TopUpTurbo topUp(*wallet, quantityWinston);
   std::cout << "sent " << quantityWinston << " winston to "
-            << artools::protocol::TopUpTurbo::kTurboAddress << std::endl;
+            << topUp.getTurboAddress() << std::endl;
   std::cout << "transaction id: " << topUp.getTransactionId() << std::endl;
   std::cout << "claim: " << topUp.getMessage() << std::endl;
+  return 0;
+}
+
+/**
+ * @brief Prints the crypto receive addresses the Turbo payment service
+ *        accepts for top-ups.
+ *
+ * Queries GET /v1/info on the Turbo payment service and prints the
+ * token -> address mappings.
+ *
+ * @return 0 on success, non-zero on failure
+ */
+int cmdPaymentAddresses(char **argv, int argc, int start) {
+  std::string host, port;
+  for (int i = start; i < argc; ++i) {
+    std::string opt = argv[i];
+    if (opt == "--gateway") {
+      if (i + 1 >= argc)
+        throw std::runtime_error("--gateway requires a value");
+      parseGateway(argv[++i], host, port);
+    } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
+      // Global wallet-source options; skip them and their value here. They
+      // are handled by loadWallet.
+      if (opt == "--mnemonic") {
+        if (i + 1 < argc && argv[i + 1][0] != '-')
+          ++i;
+      } else {
+        if (i + 1 >= argc)
+          throw std::runtime_error(opt + " requires a file path");
+        ++i;
+      }
+    } else {
+      throw std::runtime_error("unknown option '" + opt + "'");
+    }
+  }
+
+  artools::protocol::GetPaymentAddresses info;
+  if (!host.empty()) info = artools::protocol::GetPaymentAddresses(host, port);
+
+  std::cout << "Turbo payment service receive addresses:" << std::endl;
+  for (const auto &[token, address] : info.getAddresses()) {
+    std::cout << "  " << token << ": " << address << std::endl;
+  }
+  if (!info.getGateway().empty())
+    std::cout << "gateway: " << info.getGateway() << std::endl;
+  return 0;
+}
+
+/**
+ * @brief Claims a payment made to a Turbo crypto receive address.
+ *
+ * Posts the transaction id of a payment to the Turbo payment service so the
+ * credits are credited. The token type and transaction id are required.
+ *
+ * @param argv the argument vector
+ * @param argc the number of arguments
+ * @param start index of the first option
+ * @return     0 on success, non-zero on failure
+ */
+int cmdClaimPayment(char **argv, int argc, int start) {
+  std::string token, txId, host, port;
+  for (int i = start; i < argc; ++i) {
+    std::string opt = argv[i];
+    if (opt == "--token") {
+      if (i + 1 >= argc)
+        throw std::runtime_error("--token requires a value");
+      token = argv[++i];
+    } else if (opt == "--tx-id") {
+      if (i + 1 >= argc)
+        throw std::runtime_error("--tx-id requires a value");
+      txId = argv[++i];
+    } else if (opt == "--gateway") {
+      if (i + 1 >= argc)
+        throw std::runtime_error("--gateway requires a value");
+      parseGateway(argv[++i], host, port);
+    } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
+      // Global wallet-source options; skip them and their value here. They
+      // are handled by loadWallet.
+      if (opt == "--mnemonic") {
+        if (i + 1 < argc && argv[i + 1][0] != '-')
+          ++i;
+      } else {
+        if (i + 1 >= argc)
+          throw std::runtime_error(opt + " requires a file path");
+        ++i;
+      }
+    } else {
+      throw std::runtime_error("unknown option '" + opt + "'");
+    }
+  }
+
+  if (token.empty())
+    throw std::runtime_error("--token is required");
+  if (txId.empty())
+    throw std::runtime_error("--tx-id is required");
+
+  artools::protocol::ClaimPayment claim(token, txId);
+  if (!host.empty())
+    claim = artools::protocol::ClaimPayment(token, txId, host, port);
+
+  std::cout << "claim: " << claim.getMessage() << std::endl;
+  if (!claim.isAccepted())
+    return 1;
   return 0;
 }
 
@@ -732,6 +861,10 @@ int main(int argc, char **argv) {
       return cmdPemToJwk(argv, argc, 2);
     if (command == "jwk-to-pem")
       return cmdJwkToPem(argv, argc, 2);
+    if (command == "payment-addresses")
+      return cmdPaymentAddresses(argv, argc, 2);
+    if (command == "claim-payment")
+      return cmdClaimPayment(argv, argc, 2);
 
     if (command != "balance" && command != "address" && command != "send" &&
         command != "top-up-turbo") {
