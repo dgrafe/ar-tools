@@ -94,7 +94,9 @@ std::string Metadata::driveToJson(const DriveEntity &drive) {
   doc.SetObject();
   addString(doc, doc, "name", drive.name);
   addString(doc, doc, "rootFolderId", drive.rootFolderId);
-  addBool(doc, doc, "isHidden", drive.isHidden);
+  // isHidden is only written when true, matching the ArDrive reference
+  // implementation (@JsonKey(includeIfNull: false)).
+  if (drive.isHidden) addBool(doc, doc, "isHidden", true);
   return stringify(doc);
 }
 
@@ -114,7 +116,9 @@ std::string Metadata::folderToJson(const FolderEntity &folder) {
   rapidjson::Document doc;
   doc.SetObject();
   addString(doc, doc, "name", folder.name);
-  addBool(doc, doc, "isHidden", folder.isHidden);
+  // isHidden is only written when true, matching the ArDrive reference
+  // implementation (@JsonKey(includeIfNull: false)).
+  if (folder.isHidden) addBool(doc, doc, "isHidden", true);
   return stringify(doc);
 }
 
@@ -137,7 +141,9 @@ std::string Metadata::fileToJson(const FileEntity &file) {
   addUint64(doc, doc, "lastModifiedDate", file.lastModifiedDate);
   addString(doc, doc, "dataTxId", file.dataTxId);
   addString(doc, doc, "dataContentType", file.dataContentType);
-  addBool(doc, doc, "isHidden", file.isHidden);
+  // isHidden is only written when true, matching the ArDrive reference
+  // implementation (@JsonKey(includeIfNull: false)).
+  if (file.isHidden) addBool(doc, doc, "isHidden", true);
   if (!file.pinnedDataOwner.empty())
     addString(doc, doc, "pinnedDataOwner", file.pinnedDataOwner);
   if (!file.dataContentEncoding.empty())
