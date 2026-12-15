@@ -146,7 +146,8 @@ public:
                          const BinaryContainer_t &data,
                          const std::string &dataContentType, bool isPrivate,
                          const std::string &password,
-                         const std::string &fileId = "");
+                         const std::string &fileId = "",
+                         const std::string &rootFolderId = "");
 
   /**
    * @brief Creates an Arweave path manifest for a folder's files.

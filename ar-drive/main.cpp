@@ -1363,7 +1363,7 @@ int cmdUpload(const artools::wallet::WalletInstance_t &wallet, char **argv,
 
   std::string fileId = writer.createFile(
       effective->getPEM(), driveId, parentFolderId, name, data, contentType,
-      isPrivate, password, updateFileId);
+      isPrivate, password, updateFileId, state.drive.rootFolderId);
 
   std::cout << "Uploaded file '" << name << "' (" << fileId << ")"
             << (isPrivate ? " [private]" : " [public]") << std::endl;

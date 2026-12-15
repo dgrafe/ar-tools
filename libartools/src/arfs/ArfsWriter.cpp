@@ -354,9 +354,15 @@ std::string ArfsWriter::createFile(const artools::crypto::PEM &wallet,
                                    const std::string &dataContentType,
                                    bool isPrivate,
                                    const std::string &password,
-                                   const std::string &fileId) {
+                                   const std::string &fileId,
+                                   const std::string &rootFolderId) {
   // 1. Use the given File-Id (update) or generate a new one (new file).
   std::string effectiveFileId = fileId.empty() ? UUID::v4() : fileId;
+
+  // A top-level file (no explicit parent) is placed under the drive root,
+  // matching the ArDrive reference implementation.
+  std::string effectiveParentFolderId =
+      parentFolderId.empty() ? rootFolderId : parentFolderId;
 
   // 2. Derive the file key for a private drive:
   //    F = HKDF-SHA256(driveKey, salt=1 zero byte, info=fileId-16B).
@@ -396,7 +402,7 @@ std::string ArfsWriter::createFile(const artools::crypto::PEM &wallet,
   FileEntity file;
   file.fileId = effectiveFileId;
   file.driveId = driveId;
-  file.parentFolderId = parentFolderId;
+  file.parentFolderId = effectiveParentFolderId;
   file.name = name;
   file.size = data.size();
   file.lastModifiedDate = unixTime() * 1000;
@@ -413,8 +419,9 @@ std::string ArfsWriter::createFile(const artools::crypto::PEM &wallet,
       {tags::kFileId, effectiveFileId},
       {tags::kUnixTime, std::to_string(unixTime())},
   };
-  if (!parentFolderId.empty())
-    fileTags.push_back({tags::kParentFolderId, parentFolderId});
+  // Always set Parent-Folder-Id (the drive root for a top-level file),
+  // matching the ArDrive reference implementation.
+  fileTags.push_back({tags::kParentFolderId, effectiveParentFolderId});
 
   // 6. For a private drive, encrypt the metadata with the file key.
   std::string fileData = fileJson;
