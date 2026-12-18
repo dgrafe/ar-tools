@@ -23,10 +23,11 @@
 #include <string>
 #include <vector>
 
-// Terminal echo control for the interactive mnemonic prompt (POSIX termios).
-#include <termios.h>
-#include <unistd.h>
-
+#include <cli/Cli.h>
+#include <cli/Options.h>
+#include <cli/Paths.h>
+#include <cli/Secret.h>
+#include <cli/WalletLoader.h>
 #include <arfs/ArfsWriter.h>
 #include <arfs/DriveCache.h>
 #include <arfs/DriveReader.h>
@@ -40,23 +41,6 @@
 #include <wallet.h>
 
 namespace {
-
-// Default location of the wallet PEM file for the calling user.
-constexpr const char *kDefaultPemDir = ".ar-tools";
-constexpr const char *kDefaultPemName = "wallet.pem";
-
-/**
- * @brief Returns the default PEM file path for the calling user.
- *
- * Resolves to $HOME/.ar-tools/wallet.pem (falling back to the current
- * directory if $HOME is not set).
- */
-std::string defaultPemPath() {
-  const char *home = std::getenv("HOME");
-  std::filesystem::path base =
-      home ? std::filesystem::path(home) : std::filesystem::current_path();
-  return (base / kDefaultPemDir / kDefaultPemName).string();
-}
 
 /**
  * @brief Prints usage information.
@@ -142,167 +126,6 @@ void printCommandUsage(const char *prog, const std::string &command) {
 }
 
 /**
- * @brief Reads a line from stdin with the terminal echo disabled.
- *
- * The mnemonic phrase is a secret: with echo enabled it would remain readable
- * in the terminal scrollback. This helper turns off ECHO around the read and
- * restores the original terminal attributes afterwards.
- *
- * @return the line read from stdin
- */
-std::string readSecretLine() {
-  std::string line;
-
-  termios saved{};
-  const bool haveTty = isatty(STDIN_FILENO) == 1 &&
-                       tcgetattr(STDIN_FILENO, &saved) == 0;
-  if (haveTty) {
-    termios masked = saved;
-    masked.c_lflag &= ~static_cast<tcflag_t>(ECHO);
-    tcsetattr(STDIN_FILENO, TCSAFLUSH, &masked);
-  }
-
-  std::getline(std::cin, line);
-
-  if (haveTty) {
-    tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved);
-    std::cout << std::endl; // terminate the masked line visually
-  }
-
-  return line;
-}
-
-/**
- * @brief Parses a --gateway argument into host and port.
- *
- * Accepts "host" (port defaults to 443) and "host:port".
- *
- * @param value the raw --gateway value
- * @param host  receives the hostname
- * @param port  receives the port as a string
- * @throws std::runtime_error if the value is empty or has an empty host
- */
-void parseGateway(const std::string &value, std::string &host,
-                  std::string &port) {
-  if (value.empty())
-    throw std::runtime_error("--gateway requires a hostname");
-
-  const auto colon = value.rfind(':');
-  if (colon == std::string::npos) {
-    host = value;
-    port = "443";
-    return;
-  }
-
-  host = value.substr(0, colon);
-  port = value.substr(colon + 1);
-  if (host.empty() || port.empty())
-    throw std::runtime_error("--gateway requires 'host[:port]'");
-}
-
-/**
- * @brief Loads a wallet from the global source options.
- *
- * Scans the argument list (starting at @p start) for one of --mnemonic,
- * --jwk or --pem and builds the corresponding wallet. If none of these
- * options is present, the default PEM file (~/.ar-tools/wallet.pem) is used.
- *
- * @param argv the argument vector
- * @param argc the number of arguments
- * @param start index of the first global option
- * @return     the loaded wallet
- */
-artools::wallet::WalletInstance_t loadWallet(char **argv, int argc, int start) {
-  artools::wallet::WalletInstance_t wallet;
-
-  for (int i = start; i < argc; ++i) {
-    std::string opt = argv[i];
-    if (opt == "--mnemonic") {
-      std::string phrase;
-      if (i + 1 < argc && argv[i + 1][0] != '-') {
-        phrase = argv[++i];
-      } else {
-        // No phrase given: prompt for it interactively, with the terminal
-        // echo disabled so the phrase does not end up in the scrollback.
-        std::cout << "Enter mnemonic phrase: " << std::flush;
-        phrase = readSecretLine();
-      }
-      artools::crypto::BIP39 bip39;
-      if (!bip39.initFromMnemonicString(phrase))
-        throw std::runtime_error("Invalid mnemonic phrase");
-      wallet = artools::wallet::create(artools::crypto::JWK(bip39));
-    } else if (opt == "--jwk") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--jwk requires a file path");
-      artools::crypto::JWK jwk(argv[++i]);
-      wallet = artools::wallet::create(jwk);
-    } else if (opt == "--pem") {
-      // --pem requires an explicit path and overrides the default.
-      if (i + 1 >= argc || argv[i + 1][0] == '-')
-        throw std::runtime_error("--pem requires a file path");
-      artools::crypto::PEM pem(argv[++i]);
-      wallet = artools::wallet::create(pem);
-    } else if (opt == "--password") {
-      // Command-specific option; may be given without a value (interactive
-      // prompt). Skip the value if present.
-      if (i + 1 < argc && argv[i + 1][0] != '-')
-        ++i;
-    } else if (opt == "--gateway") {
-      // Command-specific option; skip it and its value here. It is parsed by
-      // the command handler.
-      if (i + 1 >= argc)
-        throw std::runtime_error("--gateway requires a value");
-      ++i;
-    } else if (opt == "--owner") {
-      // Command-specific option; skip it and its value here. It is parsed by
-      // the command handler.
-      if (i + 1 >= argc)
-        throw std::runtime_error("--owner requires a value");
-      ++i;
-    } else if (opt == "--out" || opt == "--cache") {
-      // Command-specific option; skip it and its value here. It is parsed by
-      // the command handler.
-      if (i + 1 >= argc)
-        throw std::runtime_error(opt + " requires a value");
-      ++i;
-    } else if (opt == "--stdout") {
-      // Command-specific option (download); no value. Parsed by the command
-      // handler.
-    } else if (opt == "--private") {
-      // Command-specific option (create-drive); no value. Parsed by the
-      // command handler.
-    } else if (opt == "--file-id") {
-      // Command-specific option (upload); skip its value here. It is parsed
-      // by the command handler.
-      if (i + 1 >= argc)
-        throw std::runtime_error("--file-id requires a value");
-      ++i;
-    } else if (opt == "--folder") {
-      // Command-specific option (create-manifest); skip its value here. It is
-      // parsed by the command handler.
-      if (i + 1 >= argc)
-        throw std::runtime_error("--folder requires a value");
-      ++i;
-    } else if (opt == "--parent") {
-      // Command-specific option (create-folder/upload/upload-folder); skip its
-      // value here. It is parsed by the command handler.
-      if (i + 1 >= argc)
-        throw std::runtime_error("--parent requires a folder id");
-      ++i;
-    } else if (!opt.empty() && opt[0] == '-') {
-      // Unknown option: report it.
-      throw std::runtime_error("unknown global option '" + opt + "'");
-    }
-    // Otherwise it is a positional argument (e.g. a drive id or name); ignore
-    // it here. It is consumed by the command handler.
-  }
-
-  // No explicit source given: return a null wallet. The caller falls back to
-  // the default PEM file only when a private (encrypted) drive is detected.
-  return wallet;
-}
-
-/**
  * @brief Returns a drive's display name.
  *
  * A private drive whose name could not be decrypted (no password, or a wrong
@@ -336,6 +159,20 @@ std::string displayDriveName(const artools::arfs::DriveEntity &d) {
 }
 
 /**
+ * @brief Registers the shared drive options on an Options parser.
+ *
+ * Adds --password (optional value: prompts interactively when omitted),
+ * --gateway, optionally --owner, and the global wallet-source options so the
+ * command parser tolerates them.
+ */
+void addDriveCommonOptions(artools::cli::Options &opts, bool withOwner) {
+  opts.addOptionalValue("--password", "a password");
+  opts.addValue("--gateway");
+  if (withOwner) opts.addValue("--owner", "an address");
+  artools::cli::addWalletSourceOptions(opts);
+}
+
+/**
  * @brief Lists the ArFS drives owned by the wallet.
  *
  * Parses --password and --gateway, then uses the arfs::Drives helper to list
@@ -349,46 +186,14 @@ std::string displayDriveName(const artools::arfs::DriveEntity &d) {
  */
 int cmdListDrives(const artools::wallet::WalletInstance_t &wallet, char **argv,
                   int argc, int start) {
-  std::string password;
-  std::string gateway;
-  std::string owner;
+  artools::cli::Options opts;
+  addDriveCommonOptions(opts, /*withOwner=*/true);
+  opts.parse(argv, argc, start);
 
-  for (int i = start; i < argc; ++i) {
-    std::string opt = argv[i];
-    if (opt == "--password") {
-      if (i + 1 < argc && argv[i + 1][0] != '-') {
-        password = argv[++i];
-      } else {
-        // No password given: prompt for it interactively, with the terminal
-        // echo disabled so it does not end up in the scrollback or shell
-        // history.
-        std::cout << "Enter drive password: " << std::flush;
-        password = readSecretLine();
-      }
-    } else if (opt == "--gateway") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--gateway requires a value");
-      gateway = argv[++i];
-    } else if (opt == "--owner") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--owner requires an address");
-      owner = argv[++i];
-    } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
-      // Global wallet-source options; skip them and their value here. They
-      // are handled by loadWallet.
-      if (opt == "--mnemonic") {
-        // --mnemonic may be given without a value (interactive prompt).
-        if (i + 1 < argc && argv[i + 1][0] != '-')
-          ++i;
-      } else {
-        if (i + 1 >= argc)
-          throw std::runtime_error(opt + " requires a file path");
-        ++i;
-      }
-    } else {
-      throw std::runtime_error("unknown option '" + opt + "'");
-    }
-  }
+  std::string password =
+      opts.valueOrPrompt("--password", "Enter drive password: ");
+  std::string gateway = opts.value("--gateway");
+  std::string owner = opts.value("--owner");
 
   // Determine the owner address. An explicit --owner is used directly (no
   // wallet needed, for public drives). Otherwise use the wallet's address,
@@ -398,7 +203,7 @@ int cmdListDrives(const artools::wallet::WalletInstance_t &wallet, char **argv,
   const artools::wallet::WalletInstance_t *useWallet = &wallet;
   if (address.empty()) {
     if (!wallet) {
-      artools::crypto::PEM pem(defaultPemPath());
+      artools::crypto::PEM pem(artools::cli::defaultPemPath());
       effectiveWallet = artools::wallet::create(pem);
       useWallet = &effectiveWallet;
     }
@@ -410,7 +215,7 @@ int cmdListDrives(const artools::wallet::WalletInstance_t &wallet, char **argv,
   artools::arfs::Drives drives;
   if (!gateway.empty()) {
     std::string host, port;
-    parseGateway(gateway, host, port);
+    artools::cli::parseGateway(gateway, host, port);
     if (wallet)
       drives = artools::arfs::Drives(wallet->getPEM(), host, port);
     else
@@ -442,64 +247,6 @@ int cmdListDrives(const artools::wallet::WalletInstance_t &wallet, char **argv,
 }
 
 /**
- * @brief Parses the common --password and --gateway options.
- *
- * Scans the argument list (starting at @p start) for --password and --gateway.
- * --password may be given without a value (interactive prompt). Global
- * wallet-source options (--mnemonic/--jwk/--pem) are skipped.
- *
- * @param argv     the argument vector
- * @param argc     the number of arguments
- * @param start    index of the first option
- * @param password receives the password (may be empty)
- * @param gateway  receives the gateway value (may be empty)
- * @throws std::runtime_error on an unknown option
- */
-void parseCommonOptions(char **argv, int argc, int start,
-                        std::string &password, std::string &gateway,
-                        std::string &owner) {
-  for (int i = start; i < argc; ++i) {
-    std::string opt = argv[i];
-    if (opt == "--password") {
-      if (i + 1 < argc && argv[i + 1][0] != '-') {
-        password = argv[++i];
-      } else {
-        std::cout << "Enter drive password: " << std::flush;
-        password = readSecretLine();
-      }
-    } else if (opt == "--gateway") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--gateway requires a value");
-      gateway = argv[++i];
-    } else if (opt == "--owner") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--owner requires an address");
-      owner = argv[++i];
-    } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
-      if (opt == "--mnemonic") {
-        if (i + 1 < argc && argv[i + 1][0] != '-')
-          ++i;
-      } else {
-        if (i + 1 >= argc)
-          throw std::runtime_error(opt + " requires a file path");
-        ++i;
-      }
-    } else if (opt == "--out" || opt == "--cache") {
-      // Command-specific option; skip it and its value here. It is parsed by
-      // the command handler.
-      if (i + 1 >= argc)
-        throw std::runtime_error(opt + " requires a value");
-      ++i;
-    } else if (opt == "--stdout") {
-      // Command-specific option (download); no value. Parsed by the command
-      // handler.
-    } else {
-      throw std::runtime_error("unknown option '" + opt + "'");
-    }
-  }
-}
-
-/**
  * @brief Builds a DriveReader for the wallet, optionally with a custom
  *        gateway.
  *
@@ -516,7 +263,7 @@ artools::arfs::DriveReader makeReader(
     const std::string &gateway) {
   if (!gateway.empty()) {
     std::string host, port;
-    parseGateway(gateway, host, port);
+    artools::cli::parseGateway(gateway, host, port);
     if (wallet) return artools::arfs::DriveReader(wallet->getPEM(), host, port);
     return artools::arfs::DriveReader(host, port);
   }
@@ -555,7 +302,7 @@ std::string resolveDriveId(const artools::wallet::WalletInstance_t &wallet,
   const artools::wallet::WalletInstance_t *useWallet = &wallet;
   if (address.empty()) {
     if (!wallet) {
-      artools::crypto::PEM pem(defaultPemPath());
+      artools::crypto::PEM pem(artools::cli::defaultPemPath());
       effectiveWallet = artools::wallet::create(pem);
       useWallet = &effectiveWallet;
     }
@@ -565,7 +312,7 @@ std::string resolveDriveId(const artools::wallet::WalletInstance_t &wallet,
   artools::arfs::Drives drives;
   if (!gateway.empty()) {
     std::string host, port;
-    parseGateway(gateway, host, port);
+    artools::cli::parseGateway(gateway, host, port);
     if (wallet)
       drives = artools::arfs::Drives(wallet->getPEM(), host, port);
     else
@@ -582,38 +329,6 @@ std::string resolveDriveId(const artools::wallet::WalletInstance_t &wallet,
     if (d.name == idOrName) return d.driveId;
   }
   throw std::runtime_error("no drive found with name: " + idOrName);
-}
-
-/**
- * @brief Returns a usable wallet, falling back to the default PEM file.
- *
- * If the given wallet is null (no --mnemonic/--jwk/--pem option was given),
- * loads the default PEM file (~/.ar-tools/wallet.pem). Used by commands that
- * need a wallet to decrypt a private drive's data.
- *
- * @param wallet the wallet (may be null)
- * @return       the wallet, or a wallet loaded from the default PEM file
- */
-artools::wallet::WalletInstance_t effectiveWallet(
-    const artools::wallet::WalletInstance_t &wallet) {
-  if (wallet) return artools::wallet::create(wallet->getPEM());
-  artools::crypto::PEM pem(defaultPemPath());
-  return artools::wallet::create(pem);
-}
-
-/**
- * @brief Returns the default cache path for a drive.
- *
- * Resolves to ~/.ar-tools/cache/<drive-id>.json.
- *
- * @param driveId the drive's UUID
- * @return        the cache file path
- */
-std::string defaultCachePath(const std::string &driveId) {
-  const char *home = std::getenv("HOME");
-  std::filesystem::path base =
-      home ? std::filesystem::path(home) : std::filesystem::current_path();
-  return (base / kDefaultPemDir / "cache" / (driveId + ".json")).string();
 }
 
 /**
@@ -636,13 +351,10 @@ artools::arfs::DriveState loadDriveState(
   // Resolve the gateway host/port.
   std::string host = artools::arfs::DriveReader::kHost;
   std::string port = artools::arfs::DriveReader::kPort;
-  if (!gateway.empty()) parseGateway(gateway, host, port);
+  if (!gateway.empty()) artools::cli::parseGateway(gateway, host, port);
 
   // Resolve the cache directory (~/.ar-tools/cache).
-  const char *home = std::getenv("HOME");
-  std::filesystem::path base =
-      home ? std::filesystem::path(home) : std::filesystem::current_path();
-  std::string cacheDir = (base / kDefaultPemDir / "cache").string();
+  std::string cacheDir = artools::cli::defaultCacheDir();
 
   // Use the wallet if given; otherwise fall back to the default PEM file so a
   // private drive can be read even when no wallet option was given.
@@ -653,7 +365,7 @@ artools::arfs::DriveState loadDriveState(
     walletPem = wallet->getPEM();
     useWallet = &walletPem;
   } else {
-    fallbackPem = artools::crypto::PEM(defaultPemPath());
+    fallbackPem = artools::crypto::PEM(artools::cli::defaultPemPath());
     useWallet = &fallbackPem;
   }
 
@@ -676,8 +388,13 @@ int cmdDriveInfo(const artools::wallet::WalletInstance_t &wallet, char **argv,
     throw std::runtime_error("drive-info requires a <drive-id> or <drive-name>");
   std::string idOrName = argv[start++];
 
-  std::string password, gateway, owner;
-  parseCommonOptions(argv, argc, start, password, gateway, owner);
+  artools::cli::Options opts;
+  addDriveCommonOptions(opts, /*withOwner=*/true);
+  opts.parse(argv, argc, start);
+  std::string password =
+      opts.valueOrPrompt("--password", "Enter drive password: ");
+  std::string gateway = opts.value("--gateway");
+  std::string owner = opts.value("--owner");
 
   // Resolve the drive id (accepts a UUID or a drive name).
   std::string driveId = resolveDriveId(wallet, gateway, password, idOrName,
@@ -755,8 +472,13 @@ int cmdListFiles(const artools::wallet::WalletInstance_t &wallet, char **argv,
     throw std::runtime_error("list-files requires a <drive-id> or <drive-name>");
   std::string idOrName = argv[start++];
 
-  std::string password, gateway, owner;
-  parseCommonOptions(argv, argc, start, password, gateway, owner);
+  artools::cli::Options opts;
+  addDriveCommonOptions(opts, /*withOwner=*/true);
+  opts.parse(argv, argc, start);
+  std::string password =
+      opts.valueOrPrompt("--password", "Enter drive password: ");
+  std::string gateway = opts.value("--gateway");
+  std::string owner = opts.value("--owner");
 
   // Resolve the drive id (accepts a UUID or a drive name).
   std::string driveId = resolveDriveId(wallet, gateway, password, idOrName,
@@ -791,40 +513,20 @@ int cmdDownload(const artools::wallet::WalletInstance_t &wallet, char **argv,
   std::string idOrName = argv[start++];
   std::string fileArg = argv[start++];
 
-  std::string password, gateway, outPath;
-  bool toStdout = false;
-  for (int i = start; i < argc; ++i) {
-    std::string opt = argv[i];
-    if (opt == "--out") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--out requires a path");
-      outPath = argv[++i];
-    } else if (opt == "--stdout") {
-      toStdout = true;
-    } else if (opt == "--password" || opt == "--gateway" ||
-               opt == "--owner" || opt == "--mnemonic" || opt == "--jwk" ||
-               opt == "--pem") {
-      // Handled below via parseCommonOptions; skip the value.
-      if (opt == "--mnemonic" || opt == "--password") {
-        if (i + 1 < argc && argv[i + 1][0] != '-')
-          ++i;
-      } else {
-        if (i + 1 >= argc)
-          throw std::runtime_error(opt + " requires a value");
-        ++i;
-      }
-    } else {
-      throw std::runtime_error("unknown option '" + opt + "'");
-    }
-  }
+  artools::cli::Options opts;
+  addDriveCommonOptions(opts, /*withOwner=*/true);
+  opts.addValue("--out", "a path");
+  opts.addFlag("--stdout");
+  opts.parse(argv, argc, start);
+
+  std::string password =
+      opts.valueOrPrompt("--password", "Enter drive password: ");
+  std::string gateway = opts.value("--gateway");
+  std::string owner = opts.value("--owner");
+  std::string outPath = opts.value("--out");
+  bool toStdout = opts.has("--stdout");
   if (toStdout && !outPath.empty())
     throw std::runtime_error("--stdout and --out are mutually exclusive");
-
-  // Re-parse password/gateway/owner from the original option range.
-  std::string pw, gw, owner;
-  parseCommonOptions(argv, argc, start, pw, gw, owner);
-  password = pw;
-  gateway = gw;
 
   // Resolve the drive id (accepts a UUID or a drive name).
   std::string driveId = resolveDriveId(wallet, gateway, password, idOrName,
@@ -873,7 +575,7 @@ int cmdDownload(const artools::wallet::WalletInstance_t &wallet, char **argv,
   // Fetch the file data transaction (always from the gateway). Use the
   // effective wallet (falling back to the default PEM) so a private file can
   // be decrypted even when no wallet option was given.
-  auto reader = makeReader(effectiveWallet(wallet), gateway);
+  auto reader = makeReader(artools::cli::loadEffectiveWallet(wallet), gateway);
 
   if (toStdout) {
     // Stream the raw data to stdout so it can be piped or redirected. The
@@ -931,63 +633,41 @@ int cmdSync(const artools::wallet::WalletInstance_t &wallet, char **argv,
     throw std::runtime_error("sync requires a <drive-id> or <drive-name>");
   std::string idOrName = argv[start++];
 
-  std::string password, gateway, cachePath;
-  for (int i = start; i < argc; ++i) {
-    std::string opt = argv[i];
-    if (opt == "--cache") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--cache requires a path");
-      cachePath = argv[++i];
-    } else if (opt == "--password" || opt == "--gateway" ||
-               opt == "--owner" || opt == "--mnemonic" || opt == "--jwk" ||
-               opt == "--pem") {
-      // Skip the option's value (if present). --password may be given without
-      // a value (interactive prompt).
-      if (opt == "--mnemonic" || opt == "--password") {
-        if (i + 1 < argc && argv[i + 1][0] != '-')
-          ++i;
-      } else {
-        if (i + 1 >= argc)
-          throw std::runtime_error(opt + " requires a value");
-        ++i;
-      }
-    } else {
-      throw std::runtime_error("unknown option '" + opt + "'");
-    }
-  }
+  artools::cli::Options opts;
+  addDriveCommonOptions(opts, /*withOwner=*/true);
+  opts.addValue("--cache", "a path");
+  opts.parse(argv, argc, start);
 
-  std::string pw, gw, owner;
-  parseCommonOptions(argv, argc, start, pw, gw, owner);
-  password = pw;
-  gateway = gw;
+  std::string password =
+      opts.valueOrPrompt("--password", "Enter drive password: ");
+  std::string gateway = opts.value("--gateway");
+  std::string owner = opts.value("--owner");
+  std::string cachePath = opts.value("--cache");
 
   // Resolve the drive id (accepts a UUID or a drive name).
   std::string driveId = resolveDriveId(wallet, gateway, password, idOrName,
                                        owner);
 
   // Default cache path: ~/.ar-tools/cache/<drive-id>.json
-  if (cachePath.empty()) cachePath = defaultCachePath(driveId);
+  if (cachePath.empty()) cachePath = artools::cli::defaultCachePath(driveId);
 
   // Resolve the gateway host/port and the cache directory.
   std::string host = artools::arfs::DriveReader::kHost;
   std::string port = artools::arfs::DriveReader::kPort;
-  if (!gateway.empty()) parseGateway(gateway, host, port);
-  const char *home = std::getenv("HOME");
-  std::filesystem::path base =
-      home ? std::filesystem::path(home) : std::filesystem::current_path();
-  std::string cacheDir = (base / kDefaultPemDir / "cache").string();
+  if (!gateway.empty()) artools::cli::parseGateway(gateway, host, port);
+  std::string cacheDir = artools::cli::defaultCacheDir();
 
   // Use the effective wallet (falling back to the default PEM) so a private
   // drive can be synced even when no wallet option was given.
   artools::crypto::PEM walletPem;
   artools::crypto::PEM fallbackPem;
   const artools::crypto::PEM *useWallet = nullptr;
-  auto eff = effectiveWallet(wallet);
+  auto eff = artools::cli::loadEffectiveWallet(wallet);
   if (eff) {
     walletPem = eff->getPEM();
     useWallet = &walletPem;
   } else {
-    fallbackPem = artools::crypto::PEM(defaultPemPath());
+    fallbackPem = artools::crypto::PEM(artools::cli::defaultPemPath());
     useWallet = &fallbackPem;
   }
 
@@ -1017,44 +697,26 @@ int cmdCreateDrive(const artools::wallet::WalletInstance_t &wallet, char **argv,
     throw std::runtime_error("create-drive requires a <name>");
   std::string name = argv[start++];
 
-  std::string password, gateway;
-  bool isPrivate = false;
-  for (int i = start; i < argc; ++i) {
-    std::string opt = argv[i];
-    if (opt == "--private") {
-      isPrivate = true;
-    } else if (opt == "--password") {
-      if (i + 1 < argc && argv[i + 1][0] != '-') {
-        password = argv[++i];
-      } else {
-        std::cout << "Enter drive password: " << std::flush;
-        password = readSecretLine();
-      }
-    } else if (opt == "--gateway") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--gateway requires a value");
-      gateway = argv[++i];
-    } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
-      if (opt == "--mnemonic") {
-        if (i + 1 < argc && argv[i + 1][0] != '-') ++i;
-      } else {
-        if (i + 1 >= argc)
-          throw std::runtime_error(opt + " requires a file path");
-        ++i;
-      }
-    } else {
-      throw std::runtime_error("unknown option '" + opt + "'");
-    }
-  }
+  artools::cli::Options opts;
+  opts.addFlag("--private");
+  opts.addOptionalValue("--password", "a password");
+  opts.addValue("--gateway");
+  artools::cli::addWalletSourceOptions(opts);
+  opts.parse(argv, argc, start);
+
+  bool isPrivate = opts.has("--private");
+  std::string password =
+      opts.valueOrPrompt("--password", "Enter drive password: ");
+  std::string gateway = opts.value("--gateway");
 
   // create-drive always needs a wallet (to sign the DataItems).
-  auto effective = effectiveWallet(wallet);
+  auto effective = artools::cli::loadEffectiveWallet(wallet);
 
   // Build the writer against the gateway (or the default Turbo endpoint).
   artools::arfs::ArfsWriter writer;
   if (!gateway.empty()) {
     std::string host, port;
-    parseGateway(gateway, host, port);
+    artools::cli::parseGateway(gateway, host, port);
     writer = artools::arfs::ArfsWriter(host, port);
   }
 
@@ -1084,39 +746,20 @@ int cmdCreateFolder(const artools::wallet::WalletInstance_t &wallet,
     throw std::runtime_error("create-folder requires a <name>");
   std::string name = argv[start++];
 
-  std::string password, gateway, parentFolderId;
-  for (int i = start; i < argc; ++i) {
-    std::string opt = argv[i];
-    if (opt == "--parent") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--parent requires a folder id");
-      parentFolderId = argv[++i];
-    } else if (opt == "--password") {
-      if (i + 1 < argc && argv[i + 1][0] != '-') {
-        password = argv[++i];
-      } else {
-        std::cout << "Enter drive password: " << std::flush;
-        password = readSecretLine();
-      }
-    } else if (opt == "--gateway") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--gateway requires a value");
-      gateway = argv[++i];
-    } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
-      if (opt == "--mnemonic") {
-        if (i + 1 < argc && argv[i + 1][0] != '-') ++i;
-      } else {
-        if (i + 1 >= argc)
-          throw std::runtime_error(opt + " requires a file path");
-        ++i;
-      }
-    } else {
-      throw std::runtime_error("unknown option '" + opt + "'");
-    }
-  }
+  artools::cli::Options opts;
+  opts.addValue("--parent", "a folder id");
+  opts.addOptionalValue("--password", "a password");
+  opts.addValue("--gateway");
+  artools::cli::addWalletSourceOptions(opts);
+  opts.parse(argv, argc, start);
+
+  std::string parentFolderId = opts.value("--parent");
+  std::string password =
+      opts.valueOrPrompt("--password", "Enter drive password: ");
+  std::string gateway = opts.value("--gateway");
 
   // create-folder always needs a wallet (to sign the DataItems).
-  auto effective = effectiveWallet(wallet);
+  auto effective = artools::cli::loadEffectiveWallet(wallet);
 
   // Determine whether the drive is private by loading its state.
   auto state = loadDriveState(effective, gateway, driveId, password);
@@ -1126,7 +769,7 @@ int cmdCreateFolder(const artools::wallet::WalletInstance_t &wallet,
   artools::arfs::ArfsWriter writer;
   if (!gateway.empty()) {
     std::string host, port;
-    parseGateway(gateway, host, port);
+    artools::cli::parseGateway(gateway, host, port);
     writer = artools::arfs::ArfsWriter(host, port);
   }
 
@@ -1154,46 +797,29 @@ int cmdCreateSnapshot(const artools::wallet::WalletInstance_t &wallet,
     throw std::runtime_error("create-snapshot requires a <drive-id>");
   std::string driveId = argv[start++];
 
-  std::string password, gateway;
-  for (int i = start; i < argc; ++i) {
-    std::string opt = argv[i];
-    if (opt == "--password") {
-      if (i + 1 < argc && argv[i + 1][0] != '-') {
-        password = argv[++i];
-      } else {
-        std::cout << "Enter drive password: " << std::flush;
-        password = readSecretLine();
-      }
-    } else if (opt == "--gateway") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--gateway requires a value");
-      gateway = argv[++i];
-    } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
-      if (opt == "--mnemonic") {
-        if (i + 1 < argc && argv[i + 1][0] != '-') ++i;
-      } else {
-        if (i + 1 >= argc)
-          throw std::runtime_error(opt + " requires a file path");
-        ++i;
-      }
-    } else {
-      throw std::runtime_error("unknown option '" + opt + "'");
-    }
-  }
+  artools::cli::Options opts;
+  opts.addOptionalValue("--password", "a password");
+  opts.addValue("--gateway");
+  artools::cli::addWalletSourceOptions(opts);
+  opts.parse(argv, argc, start);
+
+  std::string password =
+      opts.valueOrPrompt("--password", "Enter drive password: ");
+  std::string gateway = opts.value("--gateway");
 
   // create-snapshot always needs a wallet (to sign the DataItems).
-  auto effective = effectiveWallet(wallet);
+  auto effective = artools::cli::loadEffectiveWallet(wallet);
 
   // Resolve the gateway host/port.
   std::string host = artools::arfs::DriveReader::kHost;
   std::string port = artools::arfs::DriveReader::kPort;
-  if (!gateway.empty()) parseGateway(gateway, host, port);
+  if (!gateway.empty()) artools::cli::parseGateway(gateway, host, port);
 
   // Build the writer against the gateway (or the default Turbo endpoint).
   artools::arfs::ArfsWriter writer;
   if (!gateway.empty()) {
     std::string gwHost, gwPort;
-    parseGateway(gateway, gwHost, gwPort);
+    artools::cli::parseGateway(gateway, gwHost, gwPort);
     writer = artools::arfs::ArfsWriter(gwHost, gwPort);
   }
 
@@ -1220,50 +846,31 @@ int cmdCreateManifest(const artools::wallet::WalletInstance_t &wallet,
     throw std::runtime_error("create-manifest requires a <drive-id>");
   std::string driveId = argv[start++];
 
-  std::string password, gateway, folderId;
-  for (int i = start; i < argc; ++i) {
-    std::string opt = argv[i];
-    if (opt == "--folder") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--folder requires a folder id");
-      folderId = argv[++i];
-    } else if (opt == "--password") {
-      if (i + 1 < argc && argv[i + 1][0] != '-') {
-        password = argv[++i];
-      } else {
-        std::cout << "Enter drive password: " << std::flush;
-        password = readSecretLine();
-      }
-    } else if (opt == "--gateway") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--gateway requires a value");
-      gateway = argv[++i];
-    } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
-      if (opt == "--mnemonic") {
-        if (i + 1 < argc && argv[i + 1][0] != '-') ++i;
-      } else {
-        if (i + 1 >= argc)
-          throw std::runtime_error(opt + " requires a file path");
-        ++i;
-      }
-    } else {
-      throw std::runtime_error("unknown option '" + opt + "'");
-    }
-  }
+  artools::cli::Options opts;
+  opts.addValue("--folder", "a folder id");
+  opts.addOptionalValue("--password", "a password");
+  opts.addValue("--gateway");
+  artools::cli::addWalletSourceOptions(opts);
+  opts.parse(argv, argc, start);
+
+  std::string folderId = opts.value("--folder");
+  std::string password =
+      opts.valueOrPrompt("--password", "Enter drive password: ");
+  std::string gateway = opts.value("--gateway");
 
   // create-manifest always needs a wallet (to sign the DataItems).
-  auto effective = effectiveWallet(wallet);
+  auto effective = artools::cli::loadEffectiveWallet(wallet);
 
   // Resolve the gateway host/port.
   std::string host = artools::arfs::DriveReader::kHost;
   std::string port = artools::arfs::DriveReader::kPort;
-  if (!gateway.empty()) parseGateway(gateway, host, port);
+  if (!gateway.empty()) artools::cli::parseGateway(gateway, host, port);
 
   // Build the writer against the gateway (or the default Turbo endpoint).
   artools::arfs::ArfsWriter writer;
   if (!gateway.empty()) {
     std::string gwHost, gwPort;
-    parseGateway(gateway, gwHost, gwPort);
+    artools::cli::parseGateway(gateway, gwHost, gwPort);
     writer = artools::arfs::ArfsWriter(gwHost, gwPort);
   }
 
@@ -1293,47 +900,24 @@ int cmdUpload(const artools::wallet::WalletInstance_t &wallet, char **argv,
     throw std::runtime_error("upload requires a <path>");
   std::string path = argv[start++];
 
-  std::string password, gateway, parentFolderId, contentType, updateFileId;
-  for (int i = start; i < argc; ++i) {
-    std::string opt = argv[i];
-    if (opt == "--parent") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--parent requires a folder id");
-      parentFolderId = argv[++i];
-    } else if (opt == "--file-id") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--file-id requires a file id");
-      updateFileId = argv[++i];
-    } else if (opt == "--content-type") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--content-type requires a value");
-      contentType = argv[++i];
-    } else if (opt == "--password") {
-      if (i + 1 < argc && argv[i + 1][0] != '-') {
-        password = argv[++i];
-      } else {
-        std::cout << "Enter drive password: " << std::flush;
-        password = readSecretLine();
-      }
-    } else if (opt == "--gateway") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--gateway requires a value");
-      gateway = argv[++i];
-    } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
-      if (opt == "--mnemonic") {
-        if (i + 1 < argc && argv[i + 1][0] != '-') ++i;
-      } else {
-        if (i + 1 >= argc)
-          throw std::runtime_error(opt + " requires a file path");
-        ++i;
-      }
-    } else {
-      throw std::runtime_error("unknown option '" + opt + "'");
-    }
-  }
+  artools::cli::Options opts;
+  opts.addValue("--parent", "a folder id");
+  opts.addValue("--file-id", "a file id");
+  opts.addValue("--content-type", "a value");
+  opts.addOptionalValue("--password", "a password");
+  opts.addValue("--gateway");
+  artools::cli::addWalletSourceOptions(opts);
+  opts.parse(argv, argc, start);
+
+  std::string parentFolderId = opts.value("--parent");
+  std::string updateFileId = opts.value("--file-id");
+  std::string contentType = opts.value("--content-type");
+  std::string password =
+      opts.valueOrPrompt("--password", "Enter drive password: ");
+  std::string gateway = opts.value("--gateway");
 
   // upload always needs a wallet (to sign the DataItems).
-  auto effective = effectiveWallet(wallet);
+  auto effective = artools::cli::loadEffectiveWallet(wallet);
 
   // Determine whether the drive is private by loading its state.
   auto state = loadDriveState(effective, gateway, driveId, password);
@@ -1357,7 +941,7 @@ int cmdUpload(const artools::wallet::WalletInstance_t &wallet, char **argv,
   artools::arfs::ArfsWriter writer;
   if (!gateway.empty()) {
     std::string gwHost, gwPort;
-    parseGateway(gateway, gwHost, gwPort);
+    artools::cli::parseGateway(gateway, gwHost, gwPort);
     writer = artools::arfs::ArfsWriter(gwHost, gwPort);
   }
 
@@ -1388,39 +972,20 @@ int cmdUploadFolder(const artools::wallet::WalletInstance_t &wallet,
     throw std::runtime_error("upload-folder requires a <path>");
   std::string path = argv[start++];
 
-  std::string password, gateway, parentFolderId;
-  for (int i = start; i < argc; ++i) {
-    std::string opt = argv[i];
-    if (opt == "--parent") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--parent requires a folder id");
-      parentFolderId = argv[++i];
-    } else if (opt == "--password") {
-      if (i + 1 < argc && argv[i + 1][0] != '-') {
-        password = argv[++i];
-      } else {
-        std::cout << "Enter drive password: " << std::flush;
-        password = readSecretLine();
-      }
-    } else if (opt == "--gateway") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--gateway requires a value");
-      gateway = argv[++i];
-    } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
-      if (opt == "--mnemonic") {
-        if (i + 1 < argc && argv[i + 1][0] != '-') ++i;
-      } else {
-        if (i + 1 >= argc)
-          throw std::runtime_error(opt + " requires a file path");
-        ++i;
-      }
-    } else {
-      throw std::runtime_error("unknown option '" + opt + "'");
-    }
-  }
+  artools::cli::Options opts;
+  opts.addValue("--parent", "a folder id");
+  opts.addOptionalValue("--password", "a password");
+  opts.addValue("--gateway");
+  artools::cli::addWalletSourceOptions(opts);
+  opts.parse(argv, argc, start);
+
+  std::string parentFolderId = opts.value("--parent");
+  std::string password =
+      opts.valueOrPrompt("--password", "Enter drive password: ");
+  std::string gateway = opts.value("--gateway");
 
   // upload-folder always needs a wallet (to sign the DataItems).
-  auto effective = effectiveWallet(wallet);
+  auto effective = artools::cli::loadEffectiveWallet(wallet);
 
   // Determine whether the drive is private by loading its state.
   auto state = loadDriveState(effective, gateway, driveId, password);
@@ -1430,7 +995,7 @@ int cmdUploadFolder(const artools::wallet::WalletInstance_t &wallet,
   artools::arfs::ArfsWriter writer;
   if (!gateway.empty()) {
     std::string gwHost, gwPort;
-    parseGateway(gateway, gwHost, gwPort);
+    artools::cli::parseGateway(gateway, gwHost, gwPort);
     writer = artools::arfs::ArfsWriter(gwHost, gwPort);
   }
 
@@ -1449,32 +1014,47 @@ int main(int argc, char **argv) {
 
   if (argc < 2) {
     printUsage(argv[0]);
-    return 1;
+    return artools::cli::kExitError;
   }
 
   const std::string command = argv[1];
 
-  try {
+  return artools::cli::runCli([&]() -> int {
     if (command == "help" || command == "-h" || command == "--help") {
       printUsage(argv[0]);
-      return 0;
+      return artools::cli::kExitSuccess;
     }
 
     if (command == "version" || command == "--version") {
-      std::cout << "ar-tools " ARTOOLS_VERSION << std::endl;
-      return 0;
+      artools::cli::printVersion();
+      return artools::cli::kExitSuccess;
     }
 
     // Command-specific help: <command> --help / -h.
     if (argc >= 3 &&
         (std::string(argv[2]) == "--help" || std::string(argv[2]) == "-h")) {
       printCommandUsage(argv[0], command);
-      return 0;
+      return artools::cli::kExitSuccess;
     }
 
     // Global options follow the command. loadWallet falls back to the
     // default PEM file if no explicit source is given.
-    auto wallet = loadWallet(argv, argc, 2);
+    artools::cli::WalletLoadOptions loadOpts;
+    loadOpts.fallbackToDefaultPem = true;
+    loadOpts.allowPositionals = true;
+    loadOpts.extraOptions = {
+        {"--password", artools::cli::Options::Value::Optional, "a password"},
+        {"--gateway", artools::cli::Options::Value::Required, "a value"},
+        {"--owner", artools::cli::Options::Value::Required, "an address"},
+        {"--parent", artools::cli::Options::Value::Required, "a folder id"},
+        {"--file-id", artools::cli::Options::Value::Required, "a file id"},
+        {"--folder", artools::cli::Options::Value::Required, "a folder id"},
+        {"--content-type", artools::cli::Options::Value::Required, "a value"},
+        {"--private", artools::cli::Options::Value::None},
+        {"--cache", artools::cli::Options::Value::Required, "a path"},
+        {"--stdout", artools::cli::Options::Value::None},
+    };
+    auto wallet = artools::cli::loadWallet(argv, argc, 2, loadOpts);
 
     if (command == "list-drives")
       return cmdListDrives(wallet, argv, argc, 2);
@@ -1501,10 +1081,6 @@ int main(int argc, char **argv) {
 
     std::cerr << "Error: unknown command '" << command << "'\n";
     printUsage(argv[0]);
-    return 1;
-
-  } catch (const std::exception &e) {
-    std::cerr << "Error: " << e.what() << std::endl;
-    return 1;
-  }
+    return artools::cli::kExitError;
+  });
 }

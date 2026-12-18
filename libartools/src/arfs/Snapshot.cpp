@@ -26,6 +26,8 @@
 
 #include "arfs/Tags.h"
 
+#include "CacheFile.h"
+
 namespace artools {
 namespace arfs {
 
@@ -253,10 +255,10 @@ void SnapshotCache::fromJson(const std::string &json) {
 }
 
 void SnapshotCache::save(const std::string &path) const {
-  std::ofstream out(path, std::ios::binary);
-  if (!out) throw std::runtime_error("SnapshotCache: cannot open file: " + path);
-  out << toJson();
-  if (!out) throw std::runtime_error("SnapshotCache: write failed: " + path);
+  // Serialized with flock and written atomically to a per-process temp file
+  // with owner-only permissions (0600); same guarantees as the drive-state
+  // cache so ar-drive and ar-fuse can share the cache directory safely.
+  detail::writeFileAtomic(path, toJson(), "SnapshotCache");
 }
 
 void SnapshotCache::load(const std::string &path) {

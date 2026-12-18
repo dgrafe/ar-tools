@@ -21,10 +21,11 @@
 #include <stdexcept>
 #include <string>
 
-// Terminal echo control for the interactive mnemonic prompt (POSIX termios).
-#include <termios.h>
-#include <unistd.h>
-
+#include <cli/Cli.h>
+#include <cli/Options.h>
+#include <cli/Paths.h>
+#include <cli/Secret.h>
+#include <cli/WalletLoader.h>
 #include <crypto/bip39.h>
 #include <crypto/jwk.h>
 #include <crypto/pem.h>
@@ -39,23 +40,6 @@
 #include <wallet.h>
 
 namespace {
-
-// Default location of the wallet PEM file for the calling user.
-constexpr const char *kDefaultPemDir = ".ar-tools";
-constexpr const char *kDefaultPemName = "wallet.pem";
-
-/**
- * @brief Returns the default PEM file path for the calling user.
- *
- * Resolves to $HOME/.ar-tools/wallet.pem (falling back to the current
- * directory if $HOME is not set).
- */
-std::string defaultPemPath() {
-  const char *home = std::getenv("HOME");
-  std::filesystem::path base =
-      home ? std::filesystem::path(home) : std::filesystem::current_path();
-  return (base / kDefaultPemDir / kDefaultPemName).string();
-}
 
 /**
  * @brief Prints usage information.
@@ -169,134 +153,6 @@ void printCommandUsage(const char *prog, const std::string &command) {
 }
 
 /**
- * @brief Reads a line from stdin with the terminal echo disabled.
- *
- * The mnemonic phrase is a secret: with echo enabled it would remain readable
- * in the terminal scrollback (and in screen/tmux capture) even though the
- * interactive prompt keeps it out of the shell history. This helper turns
- * off ECHO around the read, like ssh/sudo do for passwords, and restores the
- * original terminal attributes afterwards.
- *
- * @return the line read from stdin
- */
-std::string readSecretLine() {
-  std::string line;
-
-  termios saved{};
-  const bool haveTty = isatty(STDIN_FILENO) == 1 &&
-                       tcgetattr(STDIN_FILENO, &saved) == 0;
-  if (haveTty) {
-    termios masked = saved;
-    masked.c_lflag &= ~static_cast<tcflag_t>(ECHO);
-    tcsetattr(STDIN_FILENO, TCSAFLUSH, &masked);
-  }
-
-  std::getline(std::cin, line);
-
-  if (haveTty) {
-    tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved);
-    std::cout << std::endl; // terminate the masked line visually
-  }
-
-  return line;
-}
-
-/**
- * @brief Parses a --gateway argument into host and port.
- *
- * Accepts "host" (port defaults to 443) and "host:port".
- *
- * @param value the raw --gateway value
- * @param host  receives the hostname
- * @param port  receives the port as a string
- * @throws std::runtime_error if the value is empty or has an empty host
- */
-void parseGateway(const std::string &value, std::string &host,
-                  std::string &port) {
-  if (value.empty())
-    throw std::runtime_error("--gateway requires a hostname");
-
-  const auto colon = value.rfind(':');
-  if (colon == std::string::npos) {
-    host = value;
-    port = "443";
-    return;
-  }
-
-  host = value.substr(0, colon);
-  port = value.substr(colon + 1);
-  if (host.empty() || port.empty())
-    throw std::runtime_error("--gateway requires 'host[:port]'");
-}
-
-/**
- * @brief Loads a wallet from the global source options.
- *
- * Scans the argument list (starting at @p start) for one of --mnemonic,
- * --jwk or --pem and builds the corresponding wallet. If none of these
- * options is present, the default PEM file (~/.ar-tools/wallet.pem) is used.
- *
- * @param argv the argument vector
- * @param argc the number of arguments
- * @param start index of the first global option
- * @return     the loaded wallet
- */
-artools::wallet::WalletInstance_t loadWallet(char **argv, int argc, int start) {
-  artools::wallet::WalletInstance_t wallet;
-
-  for (int i = start; i < argc; ++i) {
-    std::string opt = argv[i];
-    if (opt == "--mnemonic") {
-      std::string phrase;
-      if (i + 1 < argc && argv[i + 1][0] != '-') {
-        phrase = argv[++i];
-      } else {
-        // No phrase given: prompt for it interactively, with the terminal
-        // echo disabled so the phrase does not end up in the scrollback.
-        std::cout << "Enter mnemonic phrase: " << std::flush;
-        phrase = readSecretLine();
-      }
-      artools::crypto::BIP39 bip39;
-      if (!bip39.initFromMnemonicString(phrase))
-        throw std::runtime_error("Invalid mnemonic phrase");
-      wallet = artools::wallet::create(artools::crypto::JWK(bip39));
-    } else if (opt == "--jwk") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--jwk requires a file path");
-      artools::crypto::JWK jwk(argv[++i]);
-      wallet = artools::wallet::create(jwk);
-    } else if (opt == "--pem") {
-      // --pem requires an explicit path and overrides the default.
-      if (i + 1 >= argc || argv[i + 1][0] == '-')
-        throw std::runtime_error("--pem requires a file path");
-      artools::crypto::PEM pem(argv[++i]);
-      wallet = artools::wallet::create(pem);
-    } else if (opt == "--target" || opt == "--quantity" || opt == "--unit") {
-      // Command-specific options of `send`; skip them and their value here.
-      // They are parsed by cmdSend.
-      if (i + 1 >= argc)
-        throw std::runtime_error(opt + " requires a value");
-      ++i;
-    } else if (opt == "--gateway") {
-      // Parsed by the command handlers; skip it and its value here.
-      if (i + 1 >= argc)
-        throw std::runtime_error("--gateway requires a value");
-      ++i;
-    } else {
-      throw std::runtime_error("unknown global option '" + opt + "'");
-    }
-  }
-
-  // No explicit source given: fall back to the default PEM file.
-  if (!wallet) {
-    artools::crypto::PEM pem(defaultPemPath());
-    wallet = artools::wallet::create(pem);
-  }
-
-  return wallet;
-}
-
-/**
  * @brief Prints the wallet balance in AR and the ArDrive Turbo balance.
  *
  * Queries the on-chain AR balance (in AR) and the ArDrive Turbo credit
@@ -311,7 +167,7 @@ int cmdBalance(const artools::wallet::WalletInstance_t &wallet,
                const std::string &gateway) {
   std::string host, port;
   if (!gateway.empty())
-    parseGateway(gateway, host, port);
+    artools::cli::parseGateway(gateway, host, port);
 
   // Query the on-chain AR balance. If the gateway is unreachable or returns
   // an error, report 0 AR instead of failing the whole command.
@@ -366,45 +222,20 @@ int cmdAddress(const artools::wallet::WalletInstance_t &wallet) {
  */
 int cmdSend(const artools::wallet::WalletInstance_t &wallet, char **argv,
             int argc, int start) {
-  std::string target;
-  std::string quantityStr;
-  std::string unit = "AR";
-  std::string host, port;
+  artools::cli::Options opts;
+  opts.addValue("--target", "an address");
+  opts.addValue("--quantity", "an amount");
+  opts.addValue("--unit");
+  opts.addValue("--gateway");
+  artools::cli::addWalletSourceOptions(opts);
+  opts.parse(argv, argc, start);
 
-  for (int i = start; i < argc; ++i) {
-    std::string opt = argv[i];
-    if (opt == "--target") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--target requires an address");
-      target = argv[++i];
-    } else if (opt == "--quantity") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--quantity requires an amount");
-      quantityStr = argv[++i];
-    } else if (opt == "--unit") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--unit requires a value");
-      unit = argv[++i];
-    } else if (opt == "--gateway") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--gateway requires a value");
-      parseGateway(argv[++i], host, port);
-    } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
-      // Global wallet-source options; skip them and their value here. They
-      // are handled by loadWallet.
-      if (opt == "--mnemonic") {
-        // --mnemonic may be given without a value (interactive prompt).
-        if (i + 1 < argc && argv[i + 1][0] != '-')
-          ++i;
-      } else {
-        if (i + 1 >= argc)
-          throw std::runtime_error(opt + " requires a file path");
-        ++i;
-      }
-    } else {
-      throw std::runtime_error("unknown option '" + opt + "'");
-    }
-  }
+  std::string target = opts.value("--target");
+  std::string quantityStr = opts.value("--quantity");
+  std::string unit = opts.value("--unit", "AR");
+  std::string host, port;
+  if (opts.has("--gateway"))
+    artools::cli::parseGateway(opts.value("--gateway"), host, port);
 
   if (target.empty())
     throw std::runtime_error("--target is required");
@@ -469,40 +300,18 @@ int cmdSend(const artools::wallet::WalletInstance_t &wallet, char **argv,
  */
 int cmdTopUpTurbo(const artools::wallet::WalletInstance_t &wallet, char **argv,
                   int argc, int start) {
-  std::string quantityStr;
-  std::string unit = "AR";
-  std::string host, port;
+  artools::cli::Options opts;
+  opts.addValue("--quantity", "an amount");
+  opts.addValue("--unit");
+  opts.addValue("--gateway");
+  artools::cli::addWalletSourceOptions(opts);
+  opts.parse(argv, argc, start);
 
-  for (int i = start; i < argc; ++i) {
-    std::string opt = argv[i];
-    if (opt == "--quantity") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--quantity requires an amount");
-      quantityStr = argv[++i];
-    } else if (opt == "--unit") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--unit requires a value");
-      unit = argv[++i];
-    } else if (opt == "--gateway") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--gateway requires a value");
-      parseGateway(argv[++i], host, port);
-    } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
-      // Global wallet-source options; skip them and their value here. They
-      // are handled by loadWallet.
-      if (opt == "--mnemonic") {
-        // --mnemonic may be given without a value (interactive prompt).
-        if (i + 1 < argc && argv[i + 1][0] != '-')
-          ++i;
-      } else {
-        if (i + 1 >= argc)
-          throw std::runtime_error(opt + " requires a file path");
-        ++i;
-      }
-    } else {
-      throw std::runtime_error("unknown option '" + opt + "'");
-    }
-  }
+  std::string quantityStr = opts.value("--quantity");
+  std::string unit = opts.value("--unit", "AR");
+  std::string host, port;
+  if (opts.has("--gateway"))
+    artools::cli::parseGateway(opts.value("--gateway"), host, port);
 
   if (quantityStr.empty())
     throw std::runtime_error("--quantity is required");
@@ -560,28 +369,14 @@ int cmdTopUpTurbo(const artools::wallet::WalletInstance_t &wallet, char **argv,
  * @return 0 on success, non-zero on failure
  */
 int cmdPaymentAddresses(char **argv, int argc, int start) {
+  artools::cli::Options opts;
+  opts.addValue("--gateway");
+  artools::cli::addWalletSourceOptions(opts);
+  opts.parse(argv, argc, start);
+
   std::string host, port;
-  for (int i = start; i < argc; ++i) {
-    std::string opt = argv[i];
-    if (opt == "--gateway") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--gateway requires a value");
-      parseGateway(argv[++i], host, port);
-    } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
-      // Global wallet-source options; skip them and their value here. They
-      // are handled by loadWallet.
-      if (opt == "--mnemonic") {
-        if (i + 1 < argc && argv[i + 1][0] != '-')
-          ++i;
-      } else {
-        if (i + 1 >= argc)
-          throw std::runtime_error(opt + " requires a file path");
-        ++i;
-      }
-    } else {
-      throw std::runtime_error("unknown option '" + opt + "'");
-    }
-  }
+  if (opts.has("--gateway"))
+    artools::cli::parseGateway(opts.value("--gateway"), host, port);
 
   artools::protocol::GetPaymentAddresses info;
   if (!host.empty()) info = artools::protocol::GetPaymentAddresses(host, port);
@@ -607,36 +402,18 @@ int cmdPaymentAddresses(char **argv, int argc, int start) {
  * @return     0 on success, non-zero on failure
  */
 int cmdClaimPayment(char **argv, int argc, int start) {
-  std::string token, txId, host, port;
-  for (int i = start; i < argc; ++i) {
-    std::string opt = argv[i];
-    if (opt == "--token") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--token requires a value");
-      token = argv[++i];
-    } else if (opt == "--tx-id") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--tx-id requires a value");
-      txId = argv[++i];
-    } else if (opt == "--gateway") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--gateway requires a value");
-      parseGateway(argv[++i], host, port);
-    } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
-      // Global wallet-source options; skip them and their value here. They
-      // are handled by loadWallet.
-      if (opt == "--mnemonic") {
-        if (i + 1 < argc && argv[i + 1][0] != '-')
-          ++i;
-      } else {
-        if (i + 1 >= argc)
-          throw std::runtime_error(opt + " requires a file path");
-        ++i;
-      }
-    } else {
-      throw std::runtime_error("unknown option '" + opt + "'");
-    }
-  }
+  artools::cli::Options opts;
+  opts.addValue("--token");
+  opts.addValue("--tx-id");
+  opts.addValue("--gateway");
+  artools::cli::addWalletSourceOptions(opts);
+  opts.parse(argv, argc, start);
+
+  std::string token = opts.value("--token");
+  std::string txId = opts.value("--tx-id");
+  std::string host, port;
+  if (opts.has("--gateway"))
+    artools::cli::parseGateway(opts.value("--gateway"), host, port);
 
   if (token.empty())
     throw std::runtime_error("--token is required");
@@ -664,18 +441,12 @@ int cmdClaimPayment(char **argv, int argc, int start) {
  */
 void parseOutOptions(char **argv, int argc, int start, std::string &outPath,
                      bool &force) {
-  for (int i = start; i < argc; ++i) {
-    std::string opt = argv[i];
-    if (opt == "--out") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--out requires a file path");
-      outPath = argv[++i];
-    } else if (opt == "--force") {
-      force = true;
-    } else {
-      throw std::runtime_error("unknown option '" + opt + "'");
-    }
-  }
+  artools::cli::Options opts;
+  opts.addValue("--out", "a file path");
+  opts.addFlag("--force");
+  opts.parse(argv, argc, start);
+  outPath = opts.value("--out");
+  force = opts.has("--force");
   if (outPath.empty())
     throw std::runtime_error("--out is required");
 }
@@ -686,8 +457,8 @@ void parseOutOptions(char **argv, int argc, int start, std::string &outPath,
  */
 bool checkOverwrite(const std::string &outPath, bool force) {
   if (!force && std::filesystem::exists(outPath)) {
-    std::cerr << "Error: '" << outPath
-              << "' already exists (use --force to overwrite)\n";
+    artools::cli::printError("'" + outPath +
+                              "' already exists (use --force to overwrite)");
     return false;
   }
   return true;
@@ -752,24 +523,14 @@ int cmdCreateMnemonic(int argc, int start) {
  * @brief Converts a PEM file to a JWK file.
  */
 int cmdPemToJwk(char **argv, int argc, int start) {
-  std::string inPath, outPath;
-  bool force = false;
-  for (int i = start; i < argc; ++i) {
-    std::string opt = argv[i];
-    if (opt == "--pem") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--pem requires a file path");
-      inPath = argv[++i];
-    } else if (opt == "--out") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--out requires a file path");
-      outPath = argv[++i];
-    } else if (opt == "--force") {
-      force = true;
-    } else {
-      throw std::runtime_error("unknown option '" + opt + "'");
-    }
-  }
+  artools::cli::Options opts;
+  opts.addValue("--pem", "a file path");
+  opts.addValue("--out", "a file path");
+  opts.addFlag("--force");
+  opts.parse(argv, argc, start);
+  std::string inPath = opts.value("--pem");
+  std::string outPath = opts.value("--out");
+  bool force = opts.has("--force");
   if (inPath.empty())
     throw std::runtime_error("--pem is required");
   if (outPath.empty())
@@ -789,24 +550,14 @@ int cmdPemToJwk(char **argv, int argc, int start) {
  * @brief Converts a JWK file to a PEM file.
  */
 int cmdJwkToPem(char **argv, int argc, int start) {
-  std::string inPath, outPath;
-  bool force = false;
-  for (int i = start; i < argc; ++i) {
-    std::string opt = argv[i];
-    if (opt == "--jwk") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--jwk requires a file path");
-      inPath = argv[++i];
-    } else if (opt == "--out") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--out requires a file path");
-      outPath = argv[++i];
-    } else if (opt == "--force") {
-      force = true;
-    } else {
-      throw std::runtime_error("unknown option '" + opt + "'");
-    }
-  }
+  artools::cli::Options opts;
+  opts.addValue("--jwk", "a file path");
+  opts.addValue("--out", "a file path");
+  opts.addFlag("--force");
+  opts.parse(argv, argc, start);
+  std::string inPath = opts.value("--jwk");
+  std::string outPath = opts.value("--out");
+  bool force = opts.has("--force");
   if (inPath.empty())
     throw std::runtime_error("--jwk is required");
   if (outPath.empty())
@@ -828,27 +579,27 @@ int main(int argc, char **argv) {
 
   if (argc < 2) {
     printUsage(argv[0]);
-    return 1;
+    return artools::cli::kExitError;
   }
 
   const std::string command = argv[1];
 
-  try {
+  return artools::cli::runCli([&]() -> int {
     if (command == "help" || command == "-h" || command == "--help") {
       printUsage(argv[0]);
-      return 0;
+      return artools::cli::kExitSuccess;
     }
 
     if (command == "version" || command == "--version") {
-      std::cout << "ar-tools " ARTOOLS_VERSION << std::endl;
-      return 0;
+      artools::cli::printVersion();
+      return artools::cli::kExitSuccess;
     }
 
     // Command-specific help: <command> --help / -h.
     if (argc >= 3 &&
         (std::string(argv[2]) == "--help" || std::string(argv[2]) == "-h")) {
       printCommandUsage(argv[0], command);
-      return 0;
+      return artools::cli::kExitSuccess;
     }
 
     if (command == "create-pem")
@@ -870,12 +621,21 @@ int main(int argc, char **argv) {
         command != "top-up-turbo") {
       std::cerr << "Error: unknown command '" << command << "'\n";
       printUsage(argv[0]);
-      return 1;
+      return artools::cli::kExitError;
     }
 
     // Global options follow the command. loadWallet falls back to the
     // default PEM file if no explicit source is given.
-    auto wallet = loadWallet(argv, argc, 2);
+    artools::cli::WalletLoadOptions loadOpts;
+    loadOpts.fallbackToDefaultPem = true;
+    loadOpts.allowPositionals = false;
+    loadOpts.extraOptions = {
+        {"--gateway", artools::cli::Options::Value::Required, "a value"},
+        {"--target", artools::cli::Options::Value::Required, "an address"},
+        {"--quantity", artools::cli::Options::Value::Required, "an amount"},
+        {"--unit", artools::cli::Options::Value::Required, "a value"},
+    };
+    auto wallet = artools::cli::loadWallet(argv, argc, 2, loadOpts);
 
     // Extract a custom gateway if given (used by balance and send).
     std::string gateway;
@@ -894,9 +654,5 @@ int main(int argc, char **argv) {
     if (command == "top-up-turbo")
       return cmdTopUpTurbo(wallet, argv, argc, 2);
     return cmdAddress(wallet);
-
-  } catch (const std::exception &e) {
-    std::cerr << "Error: " << e.what() << std::endl;
-    return 1;
-  }
+  });
 }

@@ -17,8 +17,6 @@
 
 #include "arfs/DriveStateCache.h"
 
-#include <cstdio>
-#include <filesystem>
 #include <fstream>
 #include <stdexcept>
 
@@ -31,6 +29,8 @@
 #include "crypto/aesgcm.h"
 #include "crypto/base64url.h"
 #include "crypto/hkdf.h"
+
+#include "CacheFile.h"
 
 namespace artools {
 namespace arfs {
@@ -281,40 +281,12 @@ void DriveStateCache::save(const std::string &path, const DriveState &state,
     payload.append(cipher.begin(), cipher.end());
   }
 
-  // Write atomically: write to a temporary file in the same directory, then
-  // rename it over the target. This avoids a partially-written cache file if
-  // the process is interrupted. The cache may hold private drive metadata
-  // (names, ids), so the file is created with owner-only permissions (0600).
-  std::filesystem::path target(path);
-  std::filesystem::path tmp = target;
-  tmp += ".tmp";
-
-  {
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out)
-      throw std::runtime_error("DriveStateCache: cannot open file: " +
-                               tmp.string());
-    out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
-    if (!out) {
-      out.close();
-      std::remove(tmp.c_str());
-      throw std::runtime_error("DriveStateCache: write failed: " +
-                               tmp.string());
-    }
-    out.close();
-  }
-
-  std::filesystem::permissions(
-      tmp, std::filesystem::perms::owner_read |
-               std::filesystem::perms::owner_write,
-      std::filesystem::perm_options::replace);
-
-  std::error_code ec;
-  std::filesystem::rename(tmp, target, ec);
-  if (ec) {
-    std::remove(tmp.c_str());
-    throw std::runtime_error("DriveStateCache: rename failed: " + path);
-  }
+  // Write atomically while holding an exclusive flock: serialize concurrent
+  // writers (ar-drive and ar-fuse can share the cache directory), write to a
+  // per-process temporary file with owner-only permissions (0600), fsync it
+  // and rename it over the target. The cache may hold private drive metadata
+  // (names, ids), so it must not be world-readable.
+  detail::writeFileAtomic(path, payload, "DriveStateCache");
 }
 
 DriveState DriveStateCache::load(const std::string &path) {

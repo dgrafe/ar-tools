@@ -41,6 +41,11 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include <cli/Cli.h>
+#include <cli/Options.h>
+#include <cli/Paths.h>
+#include <cli/Secret.h>
+#include <cli/WalletLoader.h>
 #include <arfs/ArfsWriter.h>
 #include <arfs/DriveCache.h>
 #include <arfs/DriveReader.h>
@@ -55,87 +60,6 @@
 #include <wallet.h>
 
 namespace {
-
-// Default buffer directory for lazily-fetched file data.
-constexpr const char *kDefaultBufferDir = ".ar-tools/fuse";
-
-// Default cache directory (shared with ar-drive).
-constexpr const char *kDefaultCacheDir = ".ar-tools/cache";
-
-// ---------------------------------------------------------------------------
-// Wallet loading (mirrors ar-drive/main.cpp)
-// ---------------------------------------------------------------------------
-
-std::string readSecretLine() {
-  std::string line;
-  termios saved{};
-  const bool haveTty = isatty(STDIN_FILENO) == 1 &&
-                       tcgetattr(STDIN_FILENO, &saved) == 0;
-  if (haveTty) {
-    termios masked = saved;
-    masked.c_lflag &= ~static_cast<tcflag_t>(ECHO);
-    tcsetattr(STDIN_FILENO, TCSAFLUSH, &masked);
-  }
-  std::getline(std::cin, line);
-  if (haveTty) {
-    tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved);
-    std::cout << std::endl;
-  }
-  return line;
-}
-
-void parseGateway(const std::string &value, std::string &host,
-                  std::string &port) {
-  if (value.empty()) throw std::runtime_error("--gateway requires a hostname");
-  const auto colon = value.rfind(':');
-  if (colon == std::string::npos) {
-    host = value;
-    port = "443";
-    return;
-  }
-  host = value.substr(0, colon);
-  port = value.substr(colon + 1);
-  if (host.empty() || port.empty())
-    throw std::runtime_error("--gateway requires 'host[:port]'");
-}
-
-artools::wallet::WalletInstance_t loadWallet(char **argv, int argc,
-                                             int start) {
-  artools::wallet::WalletInstance_t wallet;
-  for (int i = start; i < argc; ++i) {
-    std::string opt = argv[i];
-    if (opt == "--mnemonic") {
-      std::string phrase;
-      if (i + 1 < argc && argv[i + 1][0] != '-') {
-        phrase = argv[++i];
-      } else {
-        std::cout << "Enter mnemonic phrase: " << std::flush;
-        phrase = readSecretLine();
-      }
-      artools::crypto::BIP39 bip39;
-      if (!bip39.initFromMnemonicString(phrase))
-        throw std::runtime_error("Invalid mnemonic phrase");
-      wallet = artools::wallet::create(artools::crypto::JWK(bip39));
-    } else if (opt == "--jwk") {
-      if (i + 1 >= argc) throw std::runtime_error("--jwk requires a file path");
-      artools::crypto::JWK jwk(argv[++i]);
-      wallet = artools::wallet::create(jwk);
-    } else if (opt == "--pem") {
-      if (i + 1 >= argc || argv[i + 1][0] == '-')
-        throw std::runtime_error("--pem requires a file path");
-      artools::crypto::PEM pem(argv[++i]);
-      wallet = artools::wallet::create(pem);
-    } else if (opt == "--password" || opt == "--gateway" || opt == "--buffer") {
-      if (i + 1 < argc && argv[i + 1][0] != '-') ++i;
-    } else if (!opt.empty() && opt[0] == '-') {
-      throw std::runtime_error("unknown global option '" + opt + "'");
-    }
-  }
-  // Unlike ar-drive/ar-wallet, ar-fuse does NOT fall back to the default PEM
-  // file: a public drive needs no wallet at all. If no wallet source option
-  // was given, return a null wallet so the caller can decide.
-  return wallet;
-}
 
 // ---------------------------------------------------------------------------
 // FUSE filesystem state
@@ -713,41 +637,22 @@ int cmdMount(const artools::wallet::WalletInstance_t &wallet, char **argv,
   std::string idOrName = argv[start++];
   std::string mountpoint = argv[start++];
 
-  std::string password, gateway, bufferDir;
-  for (int i = start; i < argc; ++i) {
-    std::string opt = argv[i];
-    if (opt == "--password") {
-      if (i + 1 < argc && argv[i + 1][0] != '-') {
-        password = argv[++i];
-      } else {
-        std::cout << "Enter drive password: " << std::flush;
-        password = readSecretLine();
-      }
-    } else if (opt == "--gateway") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--gateway requires a value");
-      gateway = argv[++i];
-    } else if (opt == "--buffer") {
-      if (i + 1 >= argc)
-        throw std::runtime_error("--buffer requires a path");
-      bufferDir = argv[++i];
-    } else if (opt == "--mnemonic" || opt == "--jwk" || opt == "--pem") {
-      if (opt == "--mnemonic") {
-        if (i + 1 < argc && argv[i + 1][0] != '-') ++i;
-      } else {
-        if (i + 1 >= argc)
-          throw std::runtime_error(opt + " requires a file path");
-        ++i;
-      }
-    } else {
-      throw std::runtime_error("unknown option '" + opt + "'");
-    }
-  }
+  artools::cli::Options opts;
+  opts.addOptionalValue("--password", "a password");
+  opts.addValue("--gateway");
+  opts.addValue("--buffer", "a path");
+  artools::cli::addWalletSourceOptions(opts);
+  opts.parse(argv, argc, start);
+
+  std::string password =
+      opts.valueOrPrompt("--password", "Enter drive password: ");
+  std::string gateway = opts.value("--gateway");
+  std::string bufferDir = opts.value("--buffer");
 
   // Resolve the gateway.
   std::string host = artools::arfs::DriveReader::kHost;
   std::string port = artools::arfs::DriveReader::kPort;
-  if (!gateway.empty()) parseGateway(gateway, host, port);
+  if (!gateway.empty()) artools::cli::parseGateway(gateway, host, port);
 
   // Resolve the drive id (accepts a UUID or a drive name).
   std::string driveId = idOrName;
@@ -782,10 +687,7 @@ int cmdMount(const artools::wallet::WalletInstance_t &wallet, char **argv,
     walletPem = wallet->getPEM();
     useWallet = &walletPem;
   }
-  const char *home = std::getenv("HOME");
-  std::filesystem::path base = home ? std::filesystem::path(home)
-                                    : std::filesystem::current_path();
-  std::string cacheDir = (base / kDefaultCacheDir).string();
+  std::string cacheDir = artools::cli::defaultCacheDir();
   auto state = artools::arfs::loadOrSyncDrive(useWallet, host, port, driveId,
                                               password, cacheDir,
                                               /*sync=*/true);
@@ -793,7 +695,7 @@ int cmdMount(const artools::wallet::WalletInstance_t &wallet, char **argv,
   // Default buffer directory: ~/.ar-tools/fuse/<drive-id>. It holds the
   // lazily-fetched file data.
   if (bufferDir.empty()) {
-    bufferDir = (base / kDefaultBufferDir / driveId).string();
+    bufferDir = artools::cli::defaultBufferDir(driveId);
   }
   std::filesystem::create_directories(bufferDir);
 
@@ -822,11 +724,11 @@ int cmdMount(const artools::wallet::WalletInstance_t &wallet, char **argv,
   // we can pass our context as private_data. fuse_new parses only the option
   // arguments; the mountpoint is passed separately to fuse_mount.
   std::string fsname = "ar-fuse-" + driveId;
-  std::string opts = "-ofsname=" + fsname;
+  std::string fuseOpts = "-ofsname=" + fsname;
   std::vector<char *> fuseArgs;
   std::string prog = "ar-fuse";
   fuseArgs.push_back(const_cast<char *>(prog.c_str()));
-  fuseArgs.push_back(const_cast<char *>(opts.c_str()));
+  fuseArgs.push_back(const_cast<char *>(fuseOpts.c_str()));
 
   struct fuse_args args = FUSE_ARGS_INIT(
       static_cast<int>(fuseArgs.size()), fuseArgs.data());
@@ -854,30 +756,38 @@ int cmdMount(const artools::wallet::WalletInstance_t &wallet, char **argv,
 int main(int argc, char **argv) {
   if (argc < 2) {
     printUsage(argv[0]);
-    return 1;
+    return artools::cli::kExitError;
   }
 
   const std::string command = argv[1];
 
-  try {
+  return artools::cli::runCli([&]() -> int {
     if (command == "help" || command == "-h" || command == "--help") {
       printUsage(argv[0]);
-      return 0;
+      return artools::cli::kExitSuccess;
     }
     if (command == "version" || command == "--version") {
-      std::cout << "ar-tools " ARTOOLS_VERSION << std::endl;
-      return 0;
+      artools::cli::printVersion();
+      return artools::cli::kExitSuccess;
     }
 
-    auto wallet = loadWallet(argv, argc, 2);
+    // ar-fuse does NOT fall back to the default PEM file: a public drive
+    // needs no wallet at all. If no wallet source option is given, a null
+    // wallet is returned so the caller can decide.
+    artools::cli::WalletLoadOptions loadOpts;
+    loadOpts.fallbackToDefaultPem = false;
+    loadOpts.allowPositionals = true;
+    loadOpts.extraOptions = {
+        {"--password", artools::cli::Options::Value::Optional, "a password"},
+        {"--gateway", artools::cli::Options::Value::Required, "a value"},
+        {"--buffer", artools::cli::Options::Value::Required, "a path"},
+    };
+    auto wallet = artools::cli::loadWallet(argv, argc, 2, loadOpts);
 
     if (command == "mount") return cmdMount(wallet, argv, argc, 2);
 
     std::cerr << "Error: unknown command '" << command << "'\n";
     printUsage(argv[0]);
-    return 1;
-  } catch (const std::exception &e) {
-    std::cerr << "Error: " << e.what() << std::endl;
-    return 1;
-  }
+    return artools::cli::kExitError;
+  });
 }

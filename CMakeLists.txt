@@ -106,6 +106,7 @@ set(ARTOOLS_SOURCES
     libartools/src/arfs/DriveKeyVersions.cpp
     libartools/src/arfs/DriveStateCache.cpp
     libartools/src/arfs/DriveCache.cpp
+    libartools/src/arfs/CacheFile.cpp
     libartools/src/protocol/GetBalance.cpp
     libartools/src/protocol/GetTurboBalance.cpp
     libartools/src/protocol/GetPaymentAddresses.cpp
@@ -113,7 +114,12 @@ set(ARTOOLS_SOURCES
     libartools/src/protocol/GetTxAnchor.cpp
     libartools/src/protocol/GetPrice.cpp
     libartools/src/protocol/TopUpTurbo.cpp
-    libartools/src/protocol/Transaction.cpp)
+    libartools/src/protocol/Transaction.cpp
+    libartools/src/cli/Options.cpp
+    libartools/src/cli/Secret.cpp
+    libartools/src/cli/Paths.cpp
+    libartools/src/cli/Cli.cpp
+    libartools/src/cli/WalletLoader.cpp)
 
 add_library(artools SHARED ${ARTOOLS_SOURCES})
 # ABI versioning (#17): the library carries the project version and a

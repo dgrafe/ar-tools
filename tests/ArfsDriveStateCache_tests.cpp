@@ -18,6 +18,9 @@
 #include <gtest/gtest.h>
 
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sys/stat.h>
 
 #include <arfs/DriveStateCache.h>
 
@@ -25,6 +28,25 @@
 
 namespace artools {
 namespace arfs {
+
+namespace {
+// 9p/drvfs mounts (e.g. /mnt/c under WSL) ignore chmod and report 0777 for
+// every file. Only assert the cache mode when the filesystem enforces it.
+bool permissionsEnforced(const std::string &path) {
+  const std::string probe = path + ".permprobe";
+  std::ofstream out(probe, std::ios::binary);
+  if (!out) return false;
+  out.close();
+  std::filesystem::permissions(probe, std::filesystem::perms::owner_read |
+                                          std::filesystem::perms::owner_write,
+                               std::filesystem::perm_options::replace);
+  struct stat st {};
+  const bool enforced = ::stat(probe.c_str(), &st) == 0 &&
+                        (st.st_mode & 0777) == 0600;
+  std::remove(probe.c_str());
+  return enforced;
+}
+} // namespace
 
 TEST(ArfsDriveStateCache_tests, toJsonFromJson_roundTrip) {
   DriveState state;
@@ -82,7 +104,16 @@ TEST(ArfsDriveStateCache_tests, saveLoad_file) {
   EXPECT_EQ(loaded.drive.driveId, "d1");
   EXPECT_EQ(loaded.drive.name, "D");
 
+  // Cache files hold metadata and must be owner-only (0600) where the
+  // filesystem honors permissions.
+  if (permissionsEnforced(path)) {
+    struct stat st {};
+    ASSERT_EQ(::stat(path.c_str(), &st), 0);
+    EXPECT_EQ(st.st_mode & 0777, 0600);
+  }
+
   std::remove(path.c_str());
+  std::remove((path + ".lock").c_str());
 }
 
 TEST(ArfsDriveStateCache_tests, loadMissingFileReturnsEmpty) {

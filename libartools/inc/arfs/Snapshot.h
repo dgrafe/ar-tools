@@ -177,6 +177,10 @@ public:
   /**
    * @brief Saves the cache to a file.
    *
+   * The file is serialized across processes with an exclusive flock, written
+   * atomically (temp file + rename) and created with owner-only permissions
+   * (0600).
+   *
    * @param path the file path
    * @throws std::runtime_error if the file cannot be written
    */
