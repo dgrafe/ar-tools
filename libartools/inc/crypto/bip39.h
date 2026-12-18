@@ -22,8 +22,6 @@
 #include <string>
 #include <vector>
 
-#include <openssl/bn.h>
-
 #include "types.h"
 
 namespace artools {
@@ -97,20 +95,11 @@ private:
   std::uint16_t indexFromWord(const std::string &word);
 
   // --- Deterministic RSA key generation (js-human-crypto-keys replay) ---
-  struct DrbgState {
-    std::array<std::uint8_t, 32> K;
-    std::array<std::uint8_t, 32> V;
-  };
-  void drbgInit(const RootSeedType &seed) const;
-  void drbgUpdate(const std::uint8_t *seed, std::size_t seedLen) const;
-  void drbgGenerate(std::uint8_t *out, std::size_t outLen) const;
-  BIGNUM *randomBits(int bits) const;
-  BIGNUM *randomCandidate(int bits) const;
-  BIGNUM *findPrime(int bits, const BIGNUM *e, BN_CTX *ctx) const;
+  // The DRBG and prime-search logic lives in an internal helper class in
+  // bip39.cpp so no OpenSSL types leak into this public header.
   bool generateRSAKey(RSAKey &key, const RootSeedType &seed, int bits,
                       unsigned long eInt) const;
 
-  mutable DrbgState _drbg;
   MnemonicSeedType _mnemonicSeed;
   std::string _mnemonicString;
   RootSeedType _rootSeed;

@@ -409,8 +409,6 @@ BIP39::~BIP39() {
   OPENSSL_cleanse(_mnemonicString.data(), _mnemonicString.size());
   OPENSSL_cleanse(_mnemonicSeed.data(), _mnemonicSeed.size() * sizeof(std::uint16_t));
   OPENSSL_cleanse(_rootSeed.data(), _rootSeed.size());
-  OPENSSL_cleanse(_drbg.K.data(), _drbg.K.size());
-  OPENSSL_cleanse(_drbg.V.data(), _drbg.V.size());
 }
 
 /**
@@ -748,211 +746,247 @@ static void hmacSha256(const std::uint8_t *key, std::size_t keyLen,
   HMAC(EVP_sha256(), key, static_cast<int>(keyLen), in, inLen, out, &len);
 }
 
-/**
- * @brief Executes the HMAC-DRBG _update() transform (SP 800-90A, as
- *        implemented by indutny/hmac-drbg).
- *
- * Rewrites K and V from @p seed. With @p seed == nullptr only the seedless
- * branch runs, which is what hmac-drbg applies after every generate() call
- * that produced output. The seed corresponds to the concatenation
- * entropy || nonce || pers; in the reference both nonce and pers are always
- * empty, so the seed is the raw entropy.
- *
- * @param seed    seed bytes, or nullptr for the seedless update
- * @param seedLen seed length in bytes (bounded by the internal buffer, 512)
- */
-void BIP39::drbgUpdate(const std::uint8_t *seed, std::size_t seedLen) const {
-  std::uint8_t buf[32 + 1 + 512], tmp[32];
-  std::memcpy(buf, _drbg.V.data(), 32);
-  buf[32] = 0x00;
-  if (seed) std::memcpy(buf + 32 + 1, seed, seedLen);
-  hmacSha256(_drbg.K.data(), 32, buf, 32 + 1 + (seed ? seedLen : 0), tmp);
-  std::memcpy(_drbg.K.data(), tmp, 32);
-  hmacSha256(_drbg.K.data(), 32, _drbg.V.data(), 32, tmp);
-  std::memcpy(_drbg.V.data(), tmp, 32);
-  if (!seed) return;
-  std::memcpy(buf, _drbg.V.data(), 32);
-  buf[32] = 0x01;
-  std::memcpy(buf + 32 + 1, seed, seedLen);
-  hmacSha256(_drbg.K.data(), 32, buf, 32 + 1 + seedLen, tmp);
-  std::memcpy(_drbg.K.data(), tmp, 32);
-  hmacSha256(_drbg.K.data(), 32, _drbg.V.data(), 32, tmp);
-  std::memcpy(_drbg.V.data(), tmp, 32);
-}
+namespace {
 
 /**
- * @brief Initialises the HMAC-DRBG from the BIP-39 root seed.
+ * @brief Internal helper that replays the js-human-crypto-keys deterministic
+ *        RSA key generation (HMAC-DRBG + forge PRIMEINC prime sweep).
  *
- * Sets K = 0x00.. and V = 0x01.. (32 bytes each) and immediately applies
- * drbgUpdate() with the seed. This is the hmac-drbg constructor path with a
- * NULL nonce and NULL personalisation string, which makes the generator a
- * pure function of the seed.
- *
- * @param seed the 64-byte BIP-39 root seed; hmac-drbg requires >= 32 bytes
+ * This class is defined entirely in bip39.cpp so no OpenSSL types leak into
+ * the public BIP39 header. It owns the DRBG state and the OpenSSL-backed
+ * prime-search helpers, and produces the RSA key components as byte vectors.
  */
-void BIP39::drbgInit(const RootSeedType &seed) const {
-  _drbg.K.fill(0x00);
-  _drbg.V.fill(0x01);
-  drbgUpdate(seed.data(), seed.size());
-}
+class RsaKeyGen {
+public:
+  using RootSeedType = BIP39::RootSeedType;
+  using RSAKey = BIP39::RSAKey;
+  using BinaryContainer_t = BIP39::BinaryContainer_t;
 
-/**
- * @brief Produces @p outLen pseudo-random bytes from the DRBG.
- *
- * Repeatedly applies V = HMAC(K, V), concatenates the outputs and truncates
- * to @p outLen, then performs the seedless drbgUpdate(). This mirrors
- * hmac-drbg generate(count) byte for byte, including the trailing state
- * transition that advances the generator for the next call.
- *
- * @param out    destination buffer, at least @p outLen bytes
- * @param outLen number of bytes requested
- */
-void BIP39::drbgGenerate(std::uint8_t *out, std::size_t outLen) const {
-  std::size_t done = 0;
-  while (done < outLen) {
-    std::uint8_t tmp[32];
-    hmacSha256(_drbg.K.data(), 32, _drbg.V.data(), 32, tmp);
-    std::memcpy(_drbg.V.data(), tmp, 32);
-    std::size_t chunk = (outLen - done < 32) ? outLen - done : 32;
-    std::memcpy(out + done, _drbg.V.data(), chunk);
-    done += chunk;
-  }
-  drbgUpdate(nullptr, 0);
-}
+  /**
+   * @brief Derives a complete RSA key from the root seed.
+   *
+   * @param seed the 64-byte BIP-39 root seed
+   * @param bits modulus bit length (must be even)
+   * @param eInt public exponent, e.g. 65537
+   * @return     the RSA key components, or an empty RSAKey on failure
+   */
+  RSAKey generate(const RootSeedType &seed, int bits, unsigned long eInt) {
+    BN_CTX *ctx = BN_CTX_new();
+    BIGNUM *e = BN_new(), *p = nullptr, *q = nullptr;
 
-/**
- * @brief Draws a random integer of @p bits bits from the DRBG.
- *
- * Replicates jsbn's `new BigInteger(bits, rng)` constructor: reads
- * (bits >> 3) + 1 bytes and masks the leading byte down to the low
- * (bits & 7) bits, zeroing it entirely when bits is a multiple of 8.
- *
- * The extra byte is not an off-by-one bug to be fixed: jsbn always allocates
- * (bits >> 3) + 1 bytes and then discards whatever the mask removes. Any
- * "cleanup" of this length changes the byte stream and destroys bit
- * compatibility with the reference implementation.
- *
- * @param bits requested bit length
- * @return     freshly allocated BIGNUM (caller frees), nullptr on allocation
- *             failure
- */
-BIGNUM *BIP39::randomBits(int bits) const {
-  int len = (bits >> 3) + 1, t = bits & 7;
-  std::vector<std::uint8_t> buf(static_cast<std::size_t>(len));
-  BIGNUM *num;
-  drbgGenerate(buf.data(), buf.size());
-  if (t > 0)
-    buf[0] &= static_cast<std::uint8_t>((1 << t) - 1);
-  else
-    buf[0] = 0x00;
-  num = BN_bin2bn(buf.data(), len, nullptr);
-  return num;
-}
+    BN_set_word(e, eInt);
+    drbgInit(seed);
 
-/**
- * @brief Produces an aligned prime candidate.
- *
- * Mirrors generateRandom() in forge/jsbn: force the MSB, then align the value
- * to the next 30k+1 boundary by adding 31 - (num mod 30). Every prime above
- * 5 sits on one of the eight residues coprime to 30, so the subsequent sweep
- * only has to test 8 out of every 30 integers.
- *
- * @param bits bit length of the candidate
- * @return     new candidate (caller frees), nullptr on allocation failure
- */
-BIGNUM *BIP39::randomCandidate(int bits) const {
-  BN_CTX *ctx = BN_CTX_new();
-  BIGNUM *num = randomBits(bits), *thirty = BN_new(), *rem = BN_new();
-  if (!BN_is_bit_set(num, bits - 1)) BN_set_bit(num, bits - 1);
-  BN_set_word(thirty, 30);
-  BN_mod(rem, num, thirty, ctx);
-  BN_add_word(num, 31 - BN_get_word(rem));
-  BN_free(thirty);
-  BN_free(rem);
-  BN_CTX_free(ctx);
-  return num;
-}
-
-/**
- * @brief Tests @p n for primality (Miller-Rabin, negligible error
- *        probability).
- *
- * Uses BN_check_prime() on OpenSSL >= 3.0 and BN_is_prime_ex() with the
- * library's size-dependent round count otherwise. Exact round parity with the
- * reference is irrelevant: the composite candidates all fail regardless, and
- * the accepted prime is uniquely determined by the DRBG-driven sequence.
- *
- * @param n   value under test
- * @param ctx scratch BN_CTX
- * @return    true if @p n is probably prime, false otherwise
- */
-static bool isPrime(const BIGNUM *n, BN_CTX *ctx) {
-#if OPENSSL_VERSION_NUMBER >= 0x30000000L
-  return BN_check_prime(n, ctx, nullptr) == 1;
-#else
-  return BN_is_prime_ex(n, BN_prime_checks_for_size(BN_num_bits(n)), ctx,
-                        nullptr) == 1;
-#endif
-}
-
-/**
- * @brief Tests whether p - 1 is coprime to the public exponent.
- *
- * forge rejects a prime whose predecessor shares a factor with e, since no
- * valid private exponent could be derived from it. Because this rejection
- * happens inside the candidate loop and consumes further DRBG output, it is
- * part of the compatibility contract, not merely a sanity check.
- *
- * @param p   candidate prime
- * @param e   public exponent (normally 65537)
- * @param ctx scratch BN_CTX
- * @return    true if gcd(p - 1, e) == 1, false otherwise
- */
-static bool coprimeWithE(const BIGNUM *p, const BIGNUM *e, BN_CTX *ctx) {
-  BIGNUM *m1 = BN_dup(p), *g = BN_new();
-  BN_sub_word(m1, 1);
-  BN_gcd(g, m1, e, ctx);
-  bool ok = BN_is_one(g);
-  BN_free(g);
-  BN_free(m1);
-  return ok;
-}
-
-/**
- * @brief Searches for an e-compatible prime of @p bits bits (forge
- *        PRIMEINC).
- *
- * Outer loop: draw one aligned candidate via randomCandidate(). Inner loop:
- * walk the candidate along the 30k+1 residue classes using the delta cycle
- * 6,4,2,4,2,4,6,2; a bignum overflow beyond @p bits aborts the walk and
- * forces a fresh draw. A candidate is accepted only when it is prime and
- * gcd(candidate - 1, e) == 1; a prime failing the second test is discarded
- * and also causes a redraw, matching forge exactly.
- *
- * @param bits bit length of the requested prime
- * @param e    public exponent used for the coprime filter
- * @param ctx  scratch BN_CTX
- * @return     accepted prime (caller frees)
- */
-BIGNUM *BIP39::findPrime(int bits, const BIGNUM *e, BN_CTX *ctx) const {
-  static const unsigned long DELTA[8] = {6, 4, 2, 4, 2, 4, 6, 2};
-  for (;;) {
-    BIGNUM *num = randomCandidate(bits);
-    unsigned long i = 0;
     for (;;) {
-      if (BN_num_bits(num) > bits) {
-        BN_free(num);
-        break;
+      BIGNUM *phi, *p1, *q1, *n, *g;
+
+      if (p == nullptr) p = findPrime(bits - (bits >> 1), e, ctx);
+      if (q == nullptr) q = findPrime(bits >> 1, e, ctx);
+      if (BN_cmp(p, q) < 0) {
+        BIGNUM *t = p;
+        p = q;
+        q = t;
       }
-      if (isPrime(num, ctx)) {
-        if (coprimeWithE(num, e, ctx)) return num;
-        BN_free(num);
-        break;
+
+      p1 = BN_dup(p);
+      q1 = BN_dup(q);
+      BN_sub_word(p1, 1);
+      BN_sub_word(q1, 1);
+
+      phi = BN_new();
+      BN_mul(phi, p1, q1, ctx);
+      g = BN_new();
+      BN_gcd(g, phi, e, ctx);
+      if (!BN_is_one(g)) { /* phi not coprime to e: redraw p and q */
+        BN_free(g);
+        BN_free(phi);
+        BN_free(p1);
+        BN_free(q1);
+        BN_free(p);
+        BN_free(q);
+        p = q = nullptr;
+        continue;
       }
-      BN_add_word(num, DELTA[i++ % 8]);
+      BN_free(g);
+
+      n = BN_new();
+      BN_mul(n, p, q, ctx);
+      if (BN_num_bits(n) != bits) { /* wrong n size: redraw q only */
+        BN_free(n);
+        BN_free(phi);
+        BN_free(p1);
+        BN_free(q1);
+        BN_free(q);
+        q = nullptr;
+        continue;
+      }
+
+      BIGNUM *d = BN_mod_inverse(nullptr, e, phi, ctx);
+      BIGNUM *dP = BN_new(), *dQ = BN_new(), *qInv = BN_new();
+      BN_mod(dP, d, p1, ctx);
+      BN_mod(dQ, d, q1, ctx);
+      if (BN_mod_inverse(qInv, q, p, ctx) == nullptr) {
+        BN_free(phi);
+        BN_free(p1);
+        BN_free(q1);
+        BN_free(d);
+        BN_free(dP);
+        BN_free(dQ);
+        BN_free(qInv);
+        BN_free(n);
+        BN_free(p);
+        BN_free(q);
+        BN_free(e);
+        BN_CTX_free(ctx);
+        return RSAKey{};
+      }
+
+      // Serialise every component as its minimal big-endian magnitude.
+      auto toBin = [](const BIGNUM *bn) {
+        int len = BN_num_bytes(bn);
+        BinaryContainer_t out(static_cast<std::size_t>(len));
+        if (len > 0) BN_bn2bin(bn, out.data());
+        return out;
+      };
+      RSAKey key;
+      key.n = toBin(n);
+      key.e = toBin(e);
+      key.d = toBin(d);
+      key.p = toBin(p);
+      key.q = toBin(q);
+      key.dP = toBin(dP);
+      key.dQ = toBin(dQ);
+      key.qInv = toBin(qInv);
+
+      BN_free(phi);
+      BN_free(p1);
+      BN_free(q1);
+      BN_free(d);
+      BN_free(dP);
+      BN_free(dQ);
+      BN_free(qInv);
+      BN_free(n);
+      BN_free(p);
+      BN_free(q);
+      BN_free(e);
+      BN_CTX_free(ctx);
+      return key;
     }
   }
-}
+
+private:
+  struct DrbgState {
+    std::array<std::uint8_t, 32> K;
+    std::array<std::uint8_t, 32> V;
+  };
+
+  void drbgUpdate(const std::uint8_t *seed, std::size_t seedLen) {
+    std::uint8_t buf[32 + 1 + 512], tmp[32];
+    std::memcpy(buf, _drbg.V.data(), 32);
+    buf[32] = 0x00;
+    if (seed) std::memcpy(buf + 32 + 1, seed, seedLen);
+    hmacSha256(_drbg.K.data(), 32, buf, 32 + 1 + (seed ? seedLen : 0), tmp);
+    std::memcpy(_drbg.K.data(), tmp, 32);
+    hmacSha256(_drbg.K.data(), 32, _drbg.V.data(), 32, tmp);
+    std::memcpy(_drbg.V.data(), tmp, 32);
+    if (!seed) return;
+    std::memcpy(buf, _drbg.V.data(), 32);
+    buf[32] = 0x01;
+    std::memcpy(buf + 32 + 1, seed, seedLen);
+    hmacSha256(_drbg.K.data(), 32, buf, 32 + 1 + seedLen, tmp);
+    std::memcpy(_drbg.K.data(), tmp, 32);
+    hmacSha256(_drbg.K.data(), 32, _drbg.V.data(), 32, tmp);
+    std::memcpy(_drbg.V.data(), tmp, 32);
+  }
+
+  void drbgInit(const RootSeedType &seed) {
+    _drbg.K.fill(0x00);
+    _drbg.V.fill(0x01);
+    drbgUpdate(seed.data(), seed.size());
+  }
+
+  void drbgGenerate(std::uint8_t *out, std::size_t outLen) {
+    std::size_t done = 0;
+    while (done < outLen) {
+      std::uint8_t tmp[32];
+      hmacSha256(_drbg.K.data(), 32, _drbg.V.data(), 32, tmp);
+      std::memcpy(_drbg.V.data(), tmp, 32);
+      std::size_t chunk = (outLen - done < 32) ? outLen - done : 32;
+      std::memcpy(out + done, _drbg.V.data(), chunk);
+      done += chunk;
+    }
+    drbgUpdate(nullptr, 0);
+  }
+
+  BIGNUM *randomBits(int bits) {
+    int len = (bits >> 3) + 1, t = bits & 7;
+    std::vector<std::uint8_t> buf(static_cast<std::size_t>(len));
+    BIGNUM *num;
+    drbgGenerate(buf.data(), buf.size());
+    if (t > 0)
+      buf[0] &= static_cast<std::uint8_t>((1 << t) - 1);
+    else
+      buf[0] = 0x00;
+    num = BN_bin2bn(buf.data(), len, nullptr);
+    return num;
+  }
+
+  BIGNUM *randomCandidate(int bits) {
+    BN_CTX *ctx = BN_CTX_new();
+    BIGNUM *num = randomBits(bits), *thirty = BN_new(), *rem = BN_new();
+    if (!BN_is_bit_set(num, bits - 1)) BN_set_bit(num, bits - 1);
+    BN_set_word(thirty, 30);
+    BN_mod(rem, num, thirty, ctx);
+    BN_add_word(num, 31 - BN_get_word(rem));
+    BN_free(thirty);
+    BN_free(rem);
+    BN_CTX_free(ctx);
+    return num;
+  }
+
+  static bool isPrime(const BIGNUM *n, BN_CTX *ctx) {
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+    return BN_check_prime(n, ctx, nullptr) == 1;
+#else
+    return BN_is_prime_ex(n, BN_prime_checks_for_size(BN_num_bits(n)), ctx,
+                          nullptr) == 1;
+#endif
+  }
+
+  static bool coprimeWithE(const BIGNUM *p, const BIGNUM *e, BN_CTX *ctx) {
+    BIGNUM *m1 = BN_dup(p), *g = BN_new();
+    BN_sub_word(m1, 1);
+    BN_gcd(g, m1, e, ctx);
+    bool ok = BN_is_one(g);
+    BN_free(g);
+    BN_free(m1);
+    return ok;
+  }
+
+  BIGNUM *findPrime(int bits, const BIGNUM *e, BN_CTX *ctx) {
+    static const unsigned long DELTA[8] = {6, 4, 2, 4, 2, 4, 6, 2};
+    for (;;) {
+      BIGNUM *num = randomCandidate(bits);
+      unsigned long i = 0;
+      for (;;) {
+        if (BN_num_bits(num) > bits) {
+          BN_free(num);
+          break;
+        }
+        if (isPrime(num, ctx)) {
+          if (coprimeWithE(num, e, ctx)) return num;
+          BN_free(num);
+          break;
+        }
+        BN_add_word(num, DELTA[i++ % 8]);
+      }
+    }
+  }
+
+  DrbgState _drbg;
+};
+
+} // namespace
 
 /**
  * @brief Derives a complete RSA key from the root seed (deterministic
@@ -977,106 +1011,9 @@ BIGNUM *BIP39::findPrime(int bits, const BIGNUM *e, BN_CTX *ctx) const {
   */
  bool BIP39::generateRSAKey(RSAKey &key, const RootSeedType &seed, int bits,
                             unsigned long eInt) const {
-   BN_CTX *ctx = BN_CTX_new();
-   BIGNUM *e = BN_new(), *p = nullptr, *q = nullptr;
-
-   BN_set_word(e, eInt);
-   drbgInit(seed);
-
-  for (;;) {
-    BIGNUM *phi, *p1, *q1, *n, *g;
-
-    if (p == nullptr) p = findPrime(bits - (bits >> 1), e, ctx);
-    if (q == nullptr) q = findPrime(bits >> 1, e, ctx);
-    if (BN_cmp(p, q) < 0) {
-      BIGNUM *t = p;
-      p = q;
-      q = t;
-    }
-
-    p1 = BN_dup(p);
-    q1 = BN_dup(q);
-    BN_sub_word(p1, 1);
-    BN_sub_word(q1, 1);
-
-    phi = BN_new();
-    BN_mul(phi, p1, q1, ctx);
-    g = BN_new();
-    BN_gcd(g, phi, e, ctx);
-    if (!BN_is_one(g)) { /* phi not coprime to e: redraw p and q */
-      BN_free(g);
-      BN_free(phi);
-      BN_free(p1);
-      BN_free(q1);
-      BN_free(p);
-      BN_free(q);
-      p = q = nullptr;
-      continue;
-    }
-    BN_free(g);
-
-    n = BN_new();
-    BN_mul(n, p, q, ctx);
-    if (BN_num_bits(n) != bits) { /* wrong n size: redraw q only */
-      BN_free(n);
-      BN_free(phi);
-      BN_free(p1);
-      BN_free(q1);
-      BN_free(q);
-      q = nullptr;
-      continue;
-    }
-
-    BIGNUM *d = BN_mod_inverse(nullptr, e, phi, ctx);
-    BIGNUM *dP = BN_new(), *dQ = BN_new(), *qInv = BN_new();
-    BN_mod(dP, d, p1, ctx);
-    BN_mod(dQ, d, q1, ctx);
-    if (BN_mod_inverse(qInv, q, p, ctx) == nullptr) {
-      BN_free(phi);
-      BN_free(p1);
-      BN_free(q1);
-      BN_free(d);
-      BN_free(dP);
-      BN_free(dQ);
-      BN_free(qInv);
-      BN_free(n);
-      BN_free(p);
-      BN_free(q);
-      BN_free(e);
-      BN_CTX_free(ctx);
-      return false;
-    }
-
-    // Serialise every component as its minimal big-endian magnitude.
-    auto toBin = [](const BIGNUM *bn) {
-      int len = BN_num_bytes(bn);
-      BinaryContainer_t out(static_cast<std::size_t>(len));
-      if (len > 0) BN_bn2bin(bn, out.data());
-      return out;
-    };
-    key.n = toBin(n);
-    key.e = toBin(e);
-    key.d = toBin(d);
-    key.p = toBin(p);
-    key.q = toBin(q);
-    key.dP = toBin(dP);
-    key.dQ = toBin(dQ);
-    key.qInv = toBin(qInv);
-
-    BN_free(phi);
-    BN_free(p1);
-    BN_free(q1);
-    BN_free(d);
-    BN_free(dP);
-    BN_free(dQ);
-    BN_free(qInv);
-    BN_free(n);
-    BN_free(p);
-    BN_free(q);
-    BN_free(e);
-    BN_CTX_free(ctx);
-    return true;
-  }
+   RsaKeyGen gen;
+   key = gen.generate(seed, bits, eInt);
+   return !key.n.empty();
 }
 
 /**

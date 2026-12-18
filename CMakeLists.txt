@@ -140,8 +140,11 @@ target_compile_definitions(artools
     ARTOOLS_VERSION="${PROJECT_VERSION}")
 # rapidjson is header-only: it contributes only an include directory, never a
 # link library (there is no librapidjson to link against).
+# OpenSSL is PRIVATE: no public header includes OpenSSL headers anymore (the
+# OpenSSL types were moved behind Pimpl/helper classes), so consumers do not
+# need OpenSSL's include paths or link libraries.
 target_link_libraries(artools
-  PUBLIC
+  PRIVATE
     OpenSSL::Crypto
     OpenSSL::SSL)
 # Argon2 is linked via the resolved library (#18).

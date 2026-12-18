@@ -26,8 +26,6 @@
 #include <string>
 #include <vector>
 
-#include <openssl/evp.h>
-
 #include "crypto/bip39.h"
 #include "crypto/jwk.h"
 #include "types.h"
@@ -43,8 +41,6 @@ public:
   // RSA-PSS salt length in bytes. Arweave uses a fixed 32-byte salt (matching
   // the SHA-256 digest length), which makes signatures deterministic.
   static const auto PSS_SALT_LENGTH = 32;
-  using PrivateKeyContext_t = std::shared_ptr<EVP_PKEY_CTX>;
-  using PrivateKey_t = std::shared_ptr<EVP_PKEY>;
   using BinaryContainer_t = artools::types::BinaryContainer_t;
   using RSAKey_t = BIP39::RSAKey;
 
@@ -125,9 +121,12 @@ public:
 private:
   void generateKeyPair();
   void buildKeyFromRSAKey(const RSAKey_t &rsaKey);
-  // PrivateKey_t getPrivateKey() const { return _pkey; }
 
-  PrivateKey_t _pkey;
+  // Pimpl: the OpenSSL EVP_PKEY is held in an internal Impl struct defined in
+  // pem.cpp, so no OpenSSL types leak into this public header. A shared_ptr
+  // keeps PEM copyable (wallet.cpp copies a PEM).
+  struct Impl;
+  std::shared_ptr<Impl> _impl;
 };
 } // end of namespace crypto
 } // end of namespace artools

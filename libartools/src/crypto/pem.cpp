@@ -44,6 +44,18 @@
 namespace artools {
 namespace crypto {
 
+// Internal OpenSSL-backed types. These were previously public aliases on the
+// PEM class; they are now private to this translation unit so no OpenSSL
+// types leak into the public header.
+using PrivateKeyContext_t = std::shared_ptr<EVP_PKEY_CTX>;
+using PrivateKey_t = std::shared_ptr<EVP_PKEY>;
+
+// Pimpl: holds the OpenSSL EVP_PKEY. Defined here so the public PEM header
+// does not need to include any OpenSSL headers.
+struct PEM::Impl {
+  PrivateKey_t pkey;
+};
+
 /**
  * @brief Renders a single RSA key component as a lowercase hexadecimal string.
  *
@@ -57,7 +69,7 @@ namespace crypto {
  * @param paramName the OSSL_PKEY_PARAM_RSA_* name of the component
  * @return          the lowercase hex string of the component
  */
-static std::string getKeyComponentAsHex(const PEM::PrivateKey_t &pKey,
+static std::string getKeyComponentAsHex(const PrivateKey_t &pKey,
                                         std::string paramName) {
 
   BIGNUM *bn_n = nullptr;
@@ -103,7 +115,7 @@ getBigNumFromBinary(PEM::BinaryContainer_t cont) {
  * @param paramName the OSSL_PKEY_PARAM_RSA_* name of the component
  * @param cont      output container, resized and filled on return
  */
-static void getKeyComponentAsUInt8(const PEM::PrivateKey_t &pKey,
+static void getKeyComponentAsUInt8(const PrivateKey_t &pKey,
                                    std::string paramName,
                                    PEM::BinaryContainer_t &cont) {
 
@@ -125,7 +137,7 @@ static void getKeyComponentAsUInt8(const PEM::PrivateKey_t &pKey,
  * @param paramName the OSSL_PKEY_PARAM_RSA_* name of the component
  * @param cont      the big-endian byte sequence to install
  */
-static void setKeyComponentAsUInt8(const PEM::PrivateKey_t &pKey,
+static void setKeyComponentAsUInt8(const PrivateKey_t &pKey,
                                    std::string paramName,
                                    const PEM::BinaryContainer_t &cont) {
 
@@ -141,7 +153,7 @@ static void setKeyComponentAsUInt8(const PEM::PrivateKey_t &pKey,
  * the operating-system CSPRNG. The result is non-deterministic: every call
  * produces a distinct key.
  */
-PEM::PEM() { PEM::generateKeyPair(); }
+PEM::PEM() : _impl(std::make_unique<Impl>()) { PEM::generateKeyPair(); }
 
 /**
  * @brief Constructs a PEM whose key is deterministically derived from a
@@ -158,7 +170,7 @@ PEM::PEM() { PEM::generateKeyPair(); }
  * @throws std::runtime_error if the deterministic derivation yields an
  *         incomplete key (missing n, e or d)
  */
-PEM::PEM(const BIP39 &bip39) {
+PEM::PEM(const BIP39 &bip39) : _impl(std::make_unique<Impl>()) {
 
   // Deterministically derive the RSA key material from the BIP-39 instance,
   // bit-compatible with js-human-crypto-keys (see BIP39::getDeterministicRSAKey).
@@ -175,7 +187,7 @@ PEM::PEM(const BIP39 &bip39) {
  * to reconstruct a full RSA key pair from its CRT components. Each component
  * is converted from its big-endian byte representation into a BIGNUM and
  * pushed onto the parameter builder under the corresponding
- * OSSL_PKEY_PARAM_RSA_* name. The resulting EVP_PKEY is stored in _pkey.
+ * OSSL_PKEY_PARAM_RSA_* name. The resulting EVP_PKEY is stored in _impl->pkey.
  *
  * @param rsaKey the deterministic RSA key components (n, e, d, p, q, dP, dQ,
  *               qInv)
@@ -219,7 +231,7 @@ void PEM::buildKeyFromRSAKey(const RSAKey_t &rsaKey) {
   if (EVP_PKEY_fromdata(ctx.get(), &key, EVP_PKEY_KEYPAIR, params.get()) != 1)
     throw std::runtime_error(std::string("EVP_PKEY_fromdata failed: ") +
                              ERR_error_string(ERR_get_error(), nullptr));
-  _pkey = PrivateKey_t(key, EVP_PKEY_free);
+  _impl->pkey = PrivateKey_t(key, EVP_PKEY_free);
 }
 
 /**
@@ -233,7 +245,7 @@ void PEM::buildKeyFromRSAKey(const RSAKey_t &rsaKey) {
  * @throws std::runtime_error if the file cannot be opened or contains no
  *         readable private key
  */
-PEM::PEM(const std::string &pathToPEM) {
+PEM::PEM(const std::string &pathToPEM) : _impl(std::make_unique<Impl>()) {
 
   FILE *file = fopen(pathToPEM.c_str(), "r");
   if (nullptr == file)
@@ -241,10 +253,10 @@ PEM::PEM(const std::string &pathToPEM) {
 
   std::shared_ptr<FILE> fptr(file, fclose);
 
-  _pkey =
+  _impl->pkey =
       PrivateKey_t(PEM_read_PrivateKey(fptr.get(), nullptr, nullptr, nullptr),
                    EVP_PKEY_free);
-  if (_pkey == nullptr)
+  if (_impl->pkey == nullptr)
     throw std::runtime_error("Could not read pem file");
 }
 
@@ -297,7 +309,7 @@ void PEM::generateKeyPair() {
   if (EVP_PKEY_keygen(ctx.get(), &p) != 1)
     throw std::runtime_error(std::string("EVP_PKEY_keygenfailed: ") +
                              ERR_error_string(ERR_get_error(), nullptr));
-  _pkey = PrivateKey_t(p, EVP_PKEY_free);
+  _impl->pkey = PrivateKey_t(p, EVP_PKEY_free);
 
   BN_free(bn);
 }
@@ -312,7 +324,7 @@ void PEM::generateKeyPair() {
  *
  * @param jwkInstance the JWK whose components seed the key
  */
-PEM::PEM(const JWK &jwkInstance) {
+PEM::PEM(const JWK &jwkInstance) : _impl(std::make_unique<Impl>()) {
 
   PrivateKeyContext_t ctx = PrivateKeyContext_t(
       EVP_PKEY_CTX_new_from_name(nullptr, "RSA", nullptr), EVP_PKEY_CTX_free);
@@ -348,17 +360,17 @@ PEM::PEM(const JWK &jwkInstance) {
   auto params = std::shared_ptr<OSSL_PARAM>(
       OSSL_PARAM_BLD_to_param(param_bld.get()), OSSL_PARAM_free);
   EVP_PKEY_fromdata(ctx.get(), &key, EVP_PKEY_KEYPAIR, params.get());
-  _pkey = PrivateKey_t(key, EVP_PKEY_free);
+  _impl->pkey = PrivateKey_t(key, EVP_PKEY_free);
 }
 
 PEM::~PEM() {
   // Wipe the private key material before the EVP_PKEY is released. The
   // private components (d, p, q, dp, dq, qi) are read out and overwritten
   // with OPENSSL_cleanse so the key does not linger in freed heap memory.
-  if (!_pkey) return;
+  if (!_impl->pkey) return;
   auto wipe = [this](const char *name) {
     BIGNUM *bn = nullptr;
-    if (EVP_PKEY_get_bn_param(_pkey.get(), name, &bn) == 1 && bn) {
+    if (EVP_PKEY_get_bn_param(_impl->pkey.get(), name, &bn) == 1 && bn) {
       int bytes = BN_num_bytes(bn);
       if (bytes > 0) {
         std::vector<unsigned char> buf(static_cast<std::size_t>(bytes));
@@ -382,7 +394,7 @@ PEM::~PEM() {
  */
 PEM::BinaryContainer_t PEM::get_e() const {
   JWK::BinaryContainer_t buf;
-  getKeyComponentAsUInt8(_pkey, OSSL_PKEY_PARAM_RSA_E, buf);
+  getKeyComponentAsUInt8(_impl->pkey, OSSL_PKEY_PARAM_RSA_E, buf);
   return buf;
 }
 /**
@@ -391,7 +403,7 @@ PEM::BinaryContainer_t PEM::get_e() const {
  */
 PEM::BinaryContainer_t PEM::get_n() const {
   JWK::BinaryContainer_t buf;
-  getKeyComponentAsUInt8(_pkey, OSSL_PKEY_PARAM_RSA_N, buf);
+  getKeyComponentAsUInt8(_impl->pkey, OSSL_PKEY_PARAM_RSA_N, buf);
   return buf;
 }
 /**
@@ -400,7 +412,7 @@ PEM::BinaryContainer_t PEM::get_n() const {
  */
 PEM::BinaryContainer_t PEM::get_d() const {
   JWK::BinaryContainer_t buf;
-  getKeyComponentAsUInt8(_pkey, OSSL_PKEY_PARAM_RSA_D, buf);
+  getKeyComponentAsUInt8(_impl->pkey, OSSL_PKEY_PARAM_RSA_D, buf);
   return buf;
 }
 /**
@@ -409,7 +421,7 @@ PEM::BinaryContainer_t PEM::get_d() const {
  */
 PEM::BinaryContainer_t PEM::get_p() const {
   JWK::BinaryContainer_t buf;
-  getKeyComponentAsUInt8(_pkey, OSSL_PKEY_PARAM_RSA_FACTOR1, buf);
+  getKeyComponentAsUInt8(_impl->pkey, OSSL_PKEY_PARAM_RSA_FACTOR1, buf);
   return buf;
 }
 /**
@@ -418,7 +430,7 @@ PEM::BinaryContainer_t PEM::get_p() const {
  */
 PEM::BinaryContainer_t PEM::get_q() const {
   JWK::BinaryContainer_t buf;
-  getKeyComponentAsUInt8(_pkey, OSSL_PKEY_PARAM_RSA_FACTOR2, buf);
+  getKeyComponentAsUInt8(_impl->pkey, OSSL_PKEY_PARAM_RSA_FACTOR2, buf);
   return buf;
 }
 /**
@@ -427,7 +439,7 @@ PEM::BinaryContainer_t PEM::get_q() const {
  */
 PEM::BinaryContainer_t PEM::get_dp() const {
   JWK::BinaryContainer_t buf;
-  getKeyComponentAsUInt8(_pkey, OSSL_PKEY_PARAM_RSA_EXPONENT1, buf);
+  getKeyComponentAsUInt8(_impl->pkey, OSSL_PKEY_PARAM_RSA_EXPONENT1, buf);
   return buf;
 }
 /**
@@ -436,7 +448,7 @@ PEM::BinaryContainer_t PEM::get_dp() const {
  */
 PEM::BinaryContainer_t PEM::get_dq() const {
   JWK::BinaryContainer_t buf;
-  getKeyComponentAsUInt8(_pkey, OSSL_PKEY_PARAM_RSA_EXPONENT2, buf);
+  getKeyComponentAsUInt8(_impl->pkey, OSSL_PKEY_PARAM_RSA_EXPONENT2, buf);
   return buf;
 }
 /**
@@ -445,7 +457,7 @@ PEM::BinaryContainer_t PEM::get_dq() const {
  */
 PEM::BinaryContainer_t PEM::get_qi() const {
   JWK::BinaryContainer_t buf;
-  getKeyComponentAsUInt8(_pkey, OSSL_PKEY_PARAM_RSA_COEFFICIENT1, buf);
+  getKeyComponentAsUInt8(_impl->pkey, OSSL_PKEY_PARAM_RSA_COEFFICIENT1, buf);
   return buf;
 }
 
@@ -455,7 +467,7 @@ PEM::BinaryContainer_t PEM::get_qi() const {
  */
 std::string PEM::getPublicKeyAsHex() {
 
-  return getKeyComponentAsHex(_pkey, OSSL_PKEY_PARAM_RSA_N);
+  return getKeyComponentAsHex(_impl->pkey, OSSL_PKEY_PARAM_RSA_N);
 }
 
 /**
@@ -464,7 +476,7 @@ std::string PEM::getPublicKeyAsHex() {
  */
 std::string PEM::getPrivateKeyAsHex() {
 
-  return getKeyComponentAsHex(_pkey, OSSL_PKEY_PARAM_RSA_D);
+  return getKeyComponentAsHex(_impl->pkey, OSSL_PKEY_PARAM_RSA_D);
 }
 
 /**
@@ -491,7 +503,7 @@ bool PEM::exportAsFile(const std::string &pathToPEM) {
   if (nullptr == fptr)
     return false;
 
-  if (!PEM_write_PrivateKey(fptr.get(), _pkey.get(), nullptr, nullptr, 0, 0,
+  if (!PEM_write_PrivateKey(fptr.get(), _impl->pkey.get(), nullptr, nullptr, 0, 0,
                             nullptr))
     return false;
 
@@ -514,7 +526,7 @@ bool PEM::sign(const BinaryContainer_t &msg, std::string &sig) const {
 
   auto md = artools::crypto::SHA256(msg.data(), msg.size()).getHash();
 
-  auto ctx = PrivateKeyContext_t(EVP_PKEY_CTX_new(_pkey.get(), nullptr),
+  auto ctx = PrivateKeyContext_t(EVP_PKEY_CTX_new(_impl->pkey.get(), nullptr),
                                  EVP_PKEY_CTX_free);
   if (EVP_PKEY_sign_init(ctx.get()) <= 0)
     throw std::runtime_error(std::string("EVP_PKEY_sign_init: ") +
@@ -566,7 +578,7 @@ bool PEM::signRaw(const BinaryContainer_t &msg, std::string &sig) const {
 
   auto md = artools::crypto::SHA256(msg.data(), msg.size()).getHash();
 
-  auto ctx = PrivateKeyContext_t(EVP_PKEY_CTX_new(_pkey.get(), nullptr),
+  auto ctx = PrivateKeyContext_t(EVP_PKEY_CTX_new(_impl->pkey.get(), nullptr),
                                  EVP_PKEY_CTX_free);
   if (EVP_PKEY_sign_init(ctx.get()) <= 0)
     throw std::runtime_error(std::string("EVP_PKEY_sign_init: ") +
@@ -604,7 +616,7 @@ bool PEM::signRaw(const BinaryContainer_t &msg, std::string &sig) const {
 
 bool PEM::signRawNoHash(const BinaryContainer_t &msg, std::string &sig) const {
 
-  auto ctx = PrivateKeyContext_t(EVP_PKEY_CTX_new(_pkey.get(), nullptr),
+  auto ctx = PrivateKeyContext_t(EVP_PKEY_CTX_new(_impl->pkey.get(), nullptr),
                                  EVP_PKEY_CTX_free);
   if (EVP_PKEY_sign_init(ctx.get()) <= 0)
     throw std::runtime_error(std::string("EVP_PKEY_sign_init: ") +
@@ -650,7 +662,7 @@ bool PEM::signDataItem(const BinaryContainer_t &digest,
   // does), then the 32-byte digest is signed.
   auto md = artools::crypto::SHA256(digest.data(), digest.size()).getHash();
 
-  auto ctx = PrivateKeyContext_t(EVP_PKEY_CTX_new(_pkey.get(), nullptr),
+  auto ctx = PrivateKeyContext_t(EVP_PKEY_CTX_new(_impl->pkey.get(), nullptr),
                                  EVP_PKEY_CTX_free);
   if (EVP_PKEY_sign_init(ctx.get()) <= 0)
     throw std::runtime_error(std::string("EVP_PKEY_sign_init: ") +
@@ -704,7 +716,7 @@ bool PEM::verify(const BinaryContainer_t &msg, const std::string &sig) const {
   BinaryContainer_t _sig;
   BASE64url::decode(sig, _sig);
 
-  auto ctx = PrivateKeyContext_t(EVP_PKEY_CTX_new(_pkey.get(), nullptr),
+  auto ctx = PrivateKeyContext_t(EVP_PKEY_CTX_new(_impl->pkey.get(), nullptr),
                                  EVP_PKEY_CTX_free);
   if (EVP_PKEY_verify_init(ctx.get()) <= 0)
     throw std::runtime_error(std::string("EVP_PKEY_verify_init :") +

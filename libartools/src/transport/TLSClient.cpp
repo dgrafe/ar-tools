@@ -22,6 +22,10 @@
 #include <stdexcept>
 #include <string>
 
+#include <openssl/bio.h>
+#include <openssl/err.h>
+#include <openssl/ssl.h>
+
 // Socket-level timeouts (SO_RCVTIMEO/SO_SNDTIMEO) are POSIX; on Windows the
 // equivalent is WSA's SO_RCVTIMEO with DWORD milliseconds, which is handled
 // via the _WIN32 branch below.
@@ -40,6 +44,20 @@ using SocketTimeout_t = struct timeval;
 
 namespace artools {
 namespace transport {
+
+// Internal OpenSSL-backed types. These were previously public aliases on the
+// TLSClient class; they are now private to this translation unit so no
+// OpenSSL types leak into the public header.
+using TLSContext_t = std::shared_ptr<SSL_CTX>;
+using TLSConnection_t = std::shared_ptr<SSL>;
+
+// Pimpl: holds the OpenSSL SSL_CTX and SSL. Defined here so the public
+// TLSClient header does not need to include any OpenSSL headers.
+struct TLSClient::Impl {
+  TLSContext_t ctx;
+  TLSConnection_t ssl;
+  std::string hostname;
+};
 
 namespace {
 
@@ -222,30 +240,31 @@ static BIO *createSocket(const std::string &address, const std::string port) {
  * @throws std::runtime_error on any TLS setup or handshake failure
  */
 TLSClient::TLSClient(const std::string address, const std::string port)
-    : _hostname(address) {
+    : _impl(std::make_unique<Impl>()) {
+  _impl->hostname = address;
 
   BIO *conn = createSocket(address, port);
 
-  _ctx = TLSContext_t(SSL_CTX_new(TLS_client_method()), SSL_CTX_free);
-  if (_ctx == nullptr) {
+  _impl->ctx = TLSContext_t(SSL_CTX_new(TLS_client_method()), SSL_CTX_free);
+  if (_impl->ctx == nullptr) {
     BIO_free_all(conn);
     throw std::runtime_error(std::string("Creating TLS context failed: ") +
                              ERR_error_string(ERR_get_error(), nullptr));
   }
 
-  SSL_CTX_set_min_proto_version(_ctx.get(), TLS1_2_VERSION);
-  SSL_CTX_set_default_verify_paths(_ctx.get());
-  SSL_CTX_set_verify(_ctx.get(), SSL_VERIFY_PEER, nullptr);
+  SSL_CTX_set_min_proto_version(_impl->ctx.get(), TLS1_2_VERSION);
+  SSL_CTX_set_default_verify_paths(_impl->ctx.get());
+  SSL_CTX_set_verify(_impl->ctx.get(), SSL_VERIFY_PEER, nullptr);
 
-  _ssl = TLSConnection_t(SSL_new(_ctx.get()), SSL_free);
-  if (_ssl == nullptr) {
+  _impl->ssl = TLSConnection_t(SSL_new(_impl->ctx.get()), SSL_free);
+  if (_impl->ssl == nullptr) {
     BIO_free_all(conn);
     throw std::runtime_error(std::string("Creating SSL object failed: ") +
                              ERR_error_string(ERR_get_error(), nullptr));
   }
 
   // Enforce the expected server hostname during certificate verification.
-  if (SSL_set1_host(_ssl.get(), _hostname.c_str()) != 1) {
+  if (SSL_set1_host(_impl->ssl.get(), _impl->hostname.c_str()) != 1) {
     BIO_free_all(conn);
     throw std::runtime_error(std::string("Setting hostname verification failed: ") +
                              ERR_error_string(ERR_get_error(), nullptr));
@@ -255,24 +274,24 @@ TLSClient::TLSClient(const std::string address, const std::string port)
   // for the requested hostname. Without SNI the server may return a default
   // certificate that does not match the hostname, causing a verification
   // failure.
-  if (SSL_set_tlsext_host_name(_ssl.get(), _hostname.c_str()) != 1) {
+  if (SSL_set_tlsext_host_name(_impl->ssl.get(), _impl->hostname.c_str()) != 1) {
     BIO_free_all(conn);
     throw std::runtime_error(std::string("Setting SNI failed: ") +
                              ERR_error_string(ERR_get_error(), nullptr));
   }
 
-  SSL_set_connect_state(_ssl.get());
+  SSL_set_connect_state(_impl->ssl.get());
   // Bind the connected socket BIO directly to the SSL object. SSL_set_bio
   // takes ownership of the BIO, so it must not be freed by us afterwards.
-  SSL_set_bio(_ssl.get(), conn, conn);
+  SSL_set_bio(_impl->ssl.get(), conn, conn);
 
-  const int ret = SSL_connect(_ssl.get());
+  const int ret = SSL_connect(_impl->ssl.get());
   if (ret != 1)
-    throw std::runtime_error(sslError(_ssl.get(), ret, "TLS handshake"));
+    throw std::runtime_error(sslError(_impl->ssl.get(), ret, "TLS handshake"));
 }
 
 TLSClient::~TLSClient() {
-  if (_ssl) SSL_shutdown(_ssl.get());
+  if (_impl->ssl) SSL_shutdown(_impl->ssl.get());
 }
 
 /**
@@ -283,9 +302,9 @@ TLSClient::~TLSClient() {
  * @throws std::runtime_error if the write fails
  */
 std::uint32_t TLSClient::write(const BinaryContainer_t &data) {
-  const int ret = SSL_write(_ssl.get(), data.data(), data.size());
+  const int ret = SSL_write(_impl->ssl.get(), data.data(), data.size());
   if (ret <= 0)
-    throw std::runtime_error(sslError(_ssl.get(), ret, "TLS write"));
+    throw std::runtime_error(sslError(_impl->ssl.get(), ret, "TLS write"));
   return ret;
 }
 
@@ -313,9 +332,9 @@ std::uint32_t TLSClient::read(BinaryContainer_t &data) {
   uint8_t buf[SSL_RECORD_SIZE];
 
   for (;;) {
-    int size = SSL_read(_ssl.get(), buf, sizeof(buf));
+    int size = SSL_read(_impl->ssl.get(), buf, sizeof(buf));
     if (size < 0)
-      throw std::runtime_error(sslError(_ssl.get(), size, "TLS read"));
+      throw std::runtime_error(sslError(_impl->ssl.get(), size, "TLS read"));
     if (size == 0) break; // clean connection close
 
     data.insert(data.end(), buf, buf + size);

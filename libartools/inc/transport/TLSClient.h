@@ -22,18 +22,12 @@
 #include <string>
 #include <vector>
 
-#include <openssl/bio.h>
-#include <openssl/err.h>
-#include <openssl/ssl.h>
-
 namespace artools {
 namespace transport {
 class TLSClient {
 
 public:
   using BinaryContainer_t = std::vector<std::uint8_t>;
-  using TLSContext_t = std::shared_ptr<SSL_CTX>;
-  using TLSConnection_t = std::shared_ptr<SSL>;
   static const auto SSL_RECORD_SIZE = 16384;
 
   TLSClient() = delete;
@@ -86,9 +80,11 @@ public:
                                 const std::string &context);
 
 private:
-  TLSContext_t _ctx;
-  TLSConnection_t _ssl;
-  std::string _hostname;
+  // Pimpl: the OpenSSL SSL_CTX and SSL are held in an internal Impl struct
+  // defined in TLSClient.cpp, so no OpenSSL types leak into this public
+  // header.
+  struct Impl;
+  std::unique_ptr<Impl> _impl;
 };
 } // namespace transport
 } // namespace artools
