@@ -146,20 +146,26 @@ TEST(ArfsMetadata_tests, drive_roundTrip) {
 
   std::string json = artools::arfs::Metadata::driveToJson(drive);
   auto parsed = artools::arfs::Metadata::driveFromJson(json);
-  EXPECT_EQ(parsed.name, "My Project");
-  EXPECT_EQ(parsed.rootFolderId, "f27abc4b-ed6f-4108-a9f5-e545fc4ff55b");
-  EXPECT_TRUE(parsed.isHidden);
+  ASSERT_TRUE(parsed);
+  EXPECT_EQ(parsed->name, "My Project");
+  EXPECT_EQ(parsed->rootFolderId, "f27abc4b-ed6f-4108-a9f5-e545fc4ff55b");
+  EXPECT_TRUE(parsed->isHidden);
 }
 
 TEST(ArfsMetadata_tests, drive_isHiddenDefaultsFalse) {
   std::string json = R"({"name":"D","rootFolderId":"f27abc4b-ed6f-4108-a9f5-e545fc4ff55b"})";
   auto parsed = artools::arfs::Metadata::driveFromJson(json);
-  EXPECT_FALSE(parsed.isHidden);
+  ASSERT_TRUE(parsed);
+  EXPECT_FALSE(parsed->isHidden);
 }
 
-TEST(ArfsMetadata_tests, drive_missingNameThrows) {
-  EXPECT_THROW(artools::arfs::Metadata::driveFromJson("{}"), std::runtime_error);
-  EXPECT_THROW(artools::arfs::Metadata::driveFromJson("not json"), std::runtime_error);
+TEST(ArfsMetadata_tests, drive_missingNameReturnsError) {
+  auto missing = artools::arfs::Metadata::driveFromJson("{}");
+  EXPECT_FALSE(missing);
+  EXPECT_EQ(missing.error().code, artools::ErrorCode::Parse);
+  auto invalid = artools::arfs::Metadata::driveFromJson("not json");
+  EXPECT_FALSE(invalid);
+  EXPECT_EQ(invalid.error().code, artools::ErrorCode::Parse);
 }
 
 TEST(ArfsMetadata_tests, folder_roundTrip) {
@@ -169,8 +175,9 @@ TEST(ArfsMetadata_tests, folder_roundTrip) {
 
   std::string json = artools::arfs::Metadata::folderToJson(folder);
   auto parsed = artools::arfs::Metadata::folderFromJson(json);
-  EXPECT_EQ(parsed.name, "Documents");
-  EXPECT_TRUE(parsed.isHidden);
+  ASSERT_TRUE(parsed);
+  EXPECT_EQ(parsed->name, "Documents");
+  EXPECT_TRUE(parsed->isHidden);
 }
 
 TEST(ArfsMetadata_tests, file_roundTrip) {
@@ -185,13 +192,15 @@ TEST(ArfsMetadata_tests, file_roundTrip) {
 
   std::string json = artools::arfs::Metadata::fileToJson(file);
   auto parsed = artools::arfs::Metadata::fileFromJson(json);
-  EXPECT_EQ(parsed.name, "happyBirthday.jpg");
-  EXPECT_EQ(parsed.size, 2048u);
-  EXPECT_EQ(parsed.lastModifiedDate, 1669053323000ULL);
-  EXPECT_EQ(parsed.dataTxId, "bWCvIc3cOzwVgquD349HUVsn5Dd1_GIri8Dglok41Vg");
-  EXPECT_EQ(parsed.dataContentType, "image/jpeg");
-  EXPECT_FALSE(parsed.isHidden);
-  EXPECT_EQ(parsed.pinnedDataOwner, "hlWRbyJ6WUoErm3b0wqVgd1l3LTgaQeLBhB36v2HxgY");
+  ASSERT_TRUE(parsed);
+  EXPECT_EQ(parsed->name, "happyBirthday.jpg");
+  EXPECT_EQ(parsed->size, 2048u);
+  EXPECT_EQ(parsed->lastModifiedDate, 1669053323000ULL);
+  EXPECT_EQ(parsed->dataTxId, "bWCvIc3cOzwVgquD349HUVsn5Dd1_GIri8Dglok41Vg");
+  EXPECT_EQ(parsed->dataContentType, "image/jpeg");
+  EXPECT_FALSE(parsed->isHidden);
+  EXPECT_EQ(parsed->pinnedDataOwner,
+            "hlWRbyJ6WUoErm3b0wqVgd1l3LTgaQeLBhB36v2HxgY");
 }
 
 TEST(ArfsMetadata_tests, file_omitsPinnedDataOwnerWhenEmpty) {
@@ -202,9 +211,11 @@ TEST(ArfsMetadata_tests, file_omitsPinnedDataOwnerWhenEmpty) {
   EXPECT_EQ(json.find("pinnedDataOwner"), std::string::npos);
 }
 
-TEST(ArfsMetadata_tests, file_missingDataTxIdThrows) {
-  EXPECT_THROW(artools::arfs::Metadata::fileFromJson(R"({"name":"a.txt"})"),
-               std::runtime_error);
+TEST(ArfsMetadata_tests, file_missingDataTxIdReturnsError) {
+  auto parsed =
+      artools::arfs::Metadata::fileFromJson(R"({"name":"a.txt"})");
+  EXPECT_FALSE(parsed);
+  EXPECT_EQ(parsed.error().code, artools::ErrorCode::Parse);
 }
 
 TEST(ArfsMetadata_tests, file_v016_v017_fields) {
@@ -218,11 +229,12 @@ TEST(ArfsMetadata_tests, file_v016_v017_fields) {
 
   std::string json = artools::arfs::Metadata::fileToJson(file);
   auto parsed = artools::arfs::Metadata::fileFromJson(json);
-  EXPECT_EQ(parsed.dataContentEncoding, "gzip");
-  EXPECT_EQ(parsed.dataKey, "base64urlkey");
-  ASSERT_EQ(parsed.assignedNames.size(), 2u);
-  EXPECT_EQ(parsed.assignedNames[0], "name1");
-  EXPECT_EQ(parsed.assignedNames[1], "name2");
+  ASSERT_TRUE(parsed);
+  EXPECT_EQ(parsed->dataContentEncoding, "gzip");
+  EXPECT_EQ(parsed->dataKey, "base64urlkey");
+  ASSERT_EQ(parsed->assignedNames.size(), 2u);
+  EXPECT_EQ(parsed->assignedNames[0], "name1");
+  EXPECT_EQ(parsed->assignedNames[1], "name2");
 }
 
 TEST(ArfsMetadata_tests, file_omitsOptionalFieldsWhenEmpty) {

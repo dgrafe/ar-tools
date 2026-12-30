@@ -58,6 +58,8 @@ void printUsage(const char *prog) {
             << "  create-snapshot create a snapshot of a drive\n"
             << "  create-manifest create a path manifest for a folder\n"
             << "  upload          upload a file to a drive\n"
+            << "  rename          rename (and optionally move) a file or folder\n"
+            << "  move            move a file or folder to another folder\n"
             << "  upload-folder   recursively upload a directory to a drive\n"
             << "  help            show this help\n"
             << "  version         show the version\n\n"
@@ -120,6 +122,23 @@ void printCommandUsage(const char *prog, const std::string &command) {
                  "value, prompts interactively\n"
               << "  --cache <path>   cache file path (default: "
                  "~/.ar-tools/cache/<drive-id>.json)\n";
+  } else if (command == "rename") {
+    std::cerr << "Usage: " << prog
+              << " rename <drive-id|drive-name> <file-or-folder-id|name> "
+                 "<new-name> [--parent <folder-id>] [--password <pw>] "
+                 "[global options]\n"
+              << "Renames a file or folder via a new ArFS revision (same "
+                 "entity id).\n"
+              << "  --parent <folder-id>  optionally move it into another "
+                 "folder\n"
+              << "  --password <pw>       password for private drives\n";
+  } else if (command == "move") {
+    std::cerr << "Usage: " << prog
+              << " move <drive-id|drive-name> <file-or-folder-id|name> "
+                 "<folder-id|folder-name> [--password <pw>] [global options]\n"
+              << "Moves a file or folder to another folder via a new ArFS "
+                 "revision.\n"
+              << "  --password <pw>  password for private drives\n";
   } else {
     printUsage(prog);
   }
@@ -1008,6 +1027,315 @@ int cmdUploadFolder(const artools::wallet::WalletInstance_t &wallet,
   return 0;
 }
 
+
+// ---------------------------------------------------------------------------
+// Rename / move helpers
+// ---------------------------------------------------------------------------
+
+enum class EntityKind { File, Folder };
+
+struct ResolvedEntity {
+  EntityKind kind;
+  std::string id;
+};
+
+struct EntityCandidate {
+  EntityKind kind;
+  std::string id;
+};
+
+std::string kindName(EntityKind kind) {
+  return kind == EntityKind::File ? "file" : "folder";
+}
+
+// Returns true if folderId is ancestorId itself or lies below it in the folder
+// tree.
+bool isFolderInSubtree(const artools::arfs::DriveState &state,
+                       const std::string &ancestorId,
+                       const std::string &folderId) {
+  std::string cur = folderId;
+  while (!cur.empty()) {
+    if (cur == ancestorId) return true;
+    auto it = state.folders.find(cur);
+    if (it == state.folders.end()) return false;
+    cur = it->second.parentFolderId;
+  }
+  return false;
+}
+
+// Resolves a folder argument (UUID or folder name) to a folder id. The drive
+// root is accepted by its id or by the drive (root folder) name.
+std::string resolveFolderTarget(const artools::arfs::DriveState &state,
+                                const std::string &arg) {
+  if (state.folders.count(arg) > 0) return arg;
+  if (arg == state.drive.rootFolderId) return arg;
+
+  std::vector<std::string> matches;
+  for (const auto &[id, f] : state.folders) {
+    if (f.name == arg) matches.push_back(id);
+  }
+  if (matches.size() == 1) return matches[0];
+  if (matches.size() > 1) {
+    std::string msg = "ambiguous folder name '" + arg + "': " +
+                      std::to_string(matches.size()) +
+                      " folders match. Use the folder's UUID instead:";
+    for (const auto &id : matches) msg += "\n  " + id;
+    throw std::runtime_error(msg);
+  }
+  throw std::runtime_error("folder not found: " + arg);
+}
+
+// Returns a folder's display name, falling back to the drive name for the
+// root folder.
+std::string folderDisplayName(const artools::arfs::DriveState &state,
+                              const std::string &folderId) {
+  if (folderId == state.drive.rootFolderId) return state.drive.name;
+  auto it = state.folders.find(folderId);
+  return it == state.folders.end() ? folderId : it->second.name;
+}
+
+// Resolves a file or folder reference (UUID or unique name) for rename/move.
+ResolvedEntity resolveEntityForRename(const artools::arfs::DriveState &state,
+                                      const std::string &arg) {
+  if (state.files.count(arg) > 0) return {EntityKind::File, arg};
+  if (state.folders.count(arg) > 0) return {EntityKind::Folder, arg};
+
+  std::vector<EntityCandidate> candidates;
+  for (const auto &[id, f] : state.files) {
+    if (f.name == arg) candidates.push_back({EntityKind::File, id});
+  }
+  for (const auto &[id, f] : state.folders) {
+    // The drive root folder cannot be renamed or moved as an entity.
+    if (id != state.drive.rootFolderId && f.name == arg)
+      candidates.push_back({EntityKind::Folder, id});
+  }
+
+  if (candidates.size() == 1) return {candidates[0].kind, candidates[0].id};
+  if (candidates.size() > 1) {
+    std::string msg = "ambiguous entity name '" + arg + "': " +
+                      std::to_string(candidates.size()) +
+                      " entities match. Use the UUID instead:";
+    for (const auto &c : candidates)
+      msg += "\n  " + c.id + "  (" + kindName(c.kind) + ")";
+    throw std::runtime_error(msg);
+  }
+  throw std::runtime_error("file or folder not found: " + arg);
+}
+
+// Rejects a rename/move when another entity with the same name already exists
+// in the destination folder. excludeId is the entity being renamed/moved.
+void ensureNameAvailable(const artools::arfs::DriveState &state,
+                         const std::string &parentFolderId,
+                         const std::string &name,
+                         const std::string &excludeId) {
+  for (const auto &[id, f] : state.files) {
+    if (id != excludeId && f.parentFolderId == parentFolderId &&
+        f.name == name)
+      throw std::runtime_error("a file named '" + name +
+                               "' already exists in the target folder");
+  }
+  for (const auto &[id, f] : state.folders) {
+    if (id != excludeId && f.parentFolderId == parentFolderId &&
+        f.name == name)
+      throw std::runtime_error("a folder named '" + name +
+                               "' already exists in the target folder");
+  }
+}
+
+// Uploads a new revision of a file or folder with the given name and parent
+// folder. The entity id stays the same; the previous revisions remain on
+// Arweave permanently.
+void uploadEntityRevision(const artools::wallet::WalletInstance_t &effective,
+                          const std::string &gateway,
+                          const std::string &driveId,
+                          const artools::arfs::DriveState &state,
+                          const std::string &password, EntityKind kind,
+                          const std::string &id,
+                          const std::string &newParentFolderId,
+                          const std::string &newName) {
+  bool isPrivate =
+      (state.drive.privacy == artools::arfs::tags::kPrivacyPrivate);
+
+  artools::arfs::ArfsWriter writer;
+  if (!gateway.empty()) {
+    std::string gwHost, gwPort;
+    artools::cli::parseGateway(gateway, gwHost, gwPort);
+    writer = artools::arfs::ArfsWriter(gwHost, gwPort);
+  }
+
+  if (kind == EntityKind::File) {
+    auto file = state.files.at(id);
+    file.parentFolderId = newParentFolderId;
+    file.name = newName;
+    writer.updateFile(effective->getPEM(), driveId, file, isPrivate, password);
+  } else {
+    auto folder = state.folders.at(id);
+    folder.parentFolderId = newParentFolderId;
+    folder.name = newName;
+    writer.updateFolder(effective->getPEM(), driveId, folder, isPrivate,
+                        password);
+  }
+}
+
+/**
+ * @brief Renames (and optionally moves) a file or folder.
+ */
+int cmdRename(const artools::wallet::WalletInstance_t &wallet, char **argv,
+              int argc, int start) {
+  if (start >= argc)
+    throw std::runtime_error("rename requires a <drive-id> or <drive-name>");
+  std::string idOrName = argv[start++];
+  if (start >= argc)
+    throw std::runtime_error(
+        "rename requires a <file-or-folder-id|name> and a <new-name>");
+  std::string entityArg = argv[start++];
+  if (start >= argc)
+    throw std::runtime_error("rename requires a <new-name>");
+  std::string newName = argv[start++];
+  if (newName.empty() || newName.find('/') != std::string::npos)
+    throw std::runtime_error("rename requires a non-empty name without '/'");
+
+  artools::cli::Options opts;
+  opts.addValue("--parent", "a folder id");
+  opts.addOptionalValue("--password", "a password");
+  opts.addValue("--gateway");
+  artools::cli::addWalletSourceOptions(opts);
+  opts.parse(argv, argc, start);
+
+  std::string requestedParent = opts.value("--parent");
+  std::string password =
+      opts.valueOrPrompt("--password", "Enter drive password: ");
+  std::string gateway = opts.value("--gateway");
+
+  std::string driveId =
+      resolveDriveId(wallet, gateway, password, idOrName);
+
+  auto effective = artools::cli::loadEffectiveWallet(wallet);
+  auto state = loadDriveState(effective, gateway, driveId, password);
+  auto entity = resolveEntityForRename(state, entityArg);
+  if (entity.kind == EntityKind::Folder &&
+      entity.id == state.drive.rootFolderId)
+    throw std::runtime_error("cannot rename the drive root folder");
+
+  std::string oldName;
+  std::string parentFolderId;
+  if (entity.kind == EntityKind::File) {
+    const auto &file = state.files.at(entity.id);
+    oldName = file.name;
+    parentFolderId = file.parentFolderId;
+  } else {
+    const auto &folder = state.folders.at(entity.id);
+    oldName = folder.name;
+    parentFolderId = folder.parentFolderId;
+  }
+
+  if (!requestedParent.empty()) {
+    std::string newParent = resolveFolderTarget(state, requestedParent);
+    if (entity.kind == EntityKind::Folder &&
+        isFolderInSubtree(state, entity.id, newParent))
+      throw std::runtime_error(
+          "cannot move a folder into itself or one of its descendants");
+    parentFolderId = newParent;
+  }
+
+  if (oldName == newName && parentFolderId ==
+                                (entity.kind == EntityKind::File
+                                     ? state.files.at(entity.id).parentFolderId
+                                     : state.folders.at(entity.id)
+                                           .parentFolderId)) {
+    std::cout << "Nothing to rename: " << kindName(entity.kind) << " '"
+              << newName << "' (" << entity.id << ") is already up to date."
+              << std::endl;
+    return 0;
+  }
+
+  ensureNameAvailable(state, parentFolderId, newName, entity.id);
+  uploadEntityRevision(effective, gateway, driveId, state, password,
+                       entity.kind, entity.id, parentFolderId, newName);
+
+  std::cout << "Renamed " << kindName(entity.kind) << " '" << oldName
+            << "' -> '" << newName << "' (" << entity.id << ")";
+  if (parentFolderId != (entity.kind == EntityKind::File
+                             ? state.files.at(entity.id).parentFolderId
+                             : state.folders.at(entity.id).parentFolderId))
+    std::cout << " (moved to folder '"
+              << folderDisplayName(state, parentFolderId) << "')";
+  std::cout << std::endl;
+  return 0;
+}
+
+/**
+ * @brief Moves a file or folder into another folder.
+ */
+int cmdMove(const artools::wallet::WalletInstance_t &wallet, char **argv,
+            int argc, int start) {
+  if (start >= argc)
+    throw std::runtime_error("move requires a <drive-id> or <drive-name>");
+  std::string idOrName = argv[start++];
+  if (start >= argc)
+    throw std::runtime_error(
+        "move requires a <file-or-folder-id|name> and a target folder");
+  std::string entityArg = argv[start++];
+  if (start >= argc)
+    throw std::runtime_error("move requires a <folder-id|folder-name>");
+  std::string targetArg = argv[start++];
+
+  artools::cli::Options opts;
+  opts.addOptionalValue("--password", "a password");
+  opts.addValue("--gateway");
+  artools::cli::addWalletSourceOptions(opts);
+  opts.parse(argv, argc, start);
+
+  std::string password =
+      opts.valueOrPrompt("--password", "Enter drive password: ");
+  std::string gateway = opts.value("--gateway");
+
+  std::string driveId =
+      resolveDriveId(wallet, gateway, password, idOrName);
+
+  auto effective = artools::cli::loadEffectiveWallet(wallet);
+  auto state = loadDriveState(effective, gateway, driveId, password);
+  auto entity = resolveEntityForRename(state, entityArg);
+  if (entity.kind == EntityKind::Folder &&
+      entity.id == state.drive.rootFolderId)
+    throw std::runtime_error("cannot move the drive root folder");
+
+  const std::string targetFolderId = resolveFolderTarget(state, targetArg);
+
+  std::string name;
+  std::string currentParentFolderId;
+  if (entity.kind == EntityKind::File) {
+    const auto &file = state.files.at(entity.id);
+    name = file.name;
+    currentParentFolderId = file.parentFolderId;
+  } else {
+    const auto &folder = state.folders.at(entity.id);
+    name = folder.name;
+    currentParentFolderId = folder.parentFolderId;
+    if (isFolderInSubtree(state, entity.id, targetFolderId))
+      throw std::runtime_error(
+          "cannot move a folder into itself or one of its descendants");
+  }
+
+  if (currentParentFolderId == targetFolderId) {
+    std::cout << "Nothing to move: " << kindName(entity.kind) << " '" << name
+              << "' (" << entity.id << ") is already in folder '"
+              << folderDisplayName(state, targetFolderId) << "'."
+              << std::endl;
+    return 0;
+  }
+
+  ensureNameAvailable(state, targetFolderId, name, entity.id);
+  uploadEntityRevision(effective, gateway, driveId, state, password,
+                       entity.kind, entity.id, targetFolderId, name);
+
+  std::cout << "Moved " << kindName(entity.kind) << " '" << name << "' ("
+            << entity.id << ") to folder '"
+            << folderDisplayName(state, targetFolderId) << "' ("
+            << targetFolderId << ")" << std::endl;
+  return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1054,7 +1382,11 @@ int main(int argc, char **argv) {
         {"--cache", artools::cli::Options::Value::Required, "a path"},
         {"--stdout", artools::cli::Options::Value::None},
     };
-    auto wallet = artools::cli::loadWallet(argv, argc, 2, loadOpts);
+    auto walletResult =
+        artools::cli::loadWalletResult(argv, argc, 2, loadOpts);
+    if (!walletResult)
+      return artools::cli::reportError(walletResult.error());
+    auto wallet = std::move(*walletResult);
 
     if (command == "list-drives")
       return cmdListDrives(wallet, argv, argc, 2);
@@ -1078,6 +1410,10 @@ int main(int argc, char **argv) {
       return cmdUpload(wallet, argv, argc, 2);
     if (command == "upload-folder")
       return cmdUploadFolder(wallet, argv, argc, 2);
+    if (command == "rename")
+      return cmdRename(wallet, argv, argc, 2);
+    if (command == "move")
+      return cmdMove(wallet, argv, argc, 2);
 
     std::cerr << "Error: unknown command '" << command << "'\n";
     printUsage(argv[0]);

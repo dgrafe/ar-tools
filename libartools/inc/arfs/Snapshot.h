@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 
+#include "Error.h"
 #include "arfs/Revisions.h"
 
 namespace artools {
@@ -93,10 +94,10 @@ public:
    * gqlNode (id, block, tags) and a jsonMetadata string (or null).
    *
    * @param json the snapshot data JSON
-   * @return     the parsed snapshot
-   * @throws std::runtime_error if the JSON is invalid or malformed
+   * @return     the parsed snapshot or a Parse error if the JSON is invalid
+   *             or malformed
    */
-  static Snapshot parse(const std::string &json);
+  static Result<Snapshot> parse(const std::string &json);
 
   /**
    * @brief Converts a snapshot's entries into entity revisions.

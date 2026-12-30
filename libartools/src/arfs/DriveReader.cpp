@@ -256,8 +256,8 @@ std::string DriveReader::buildSnapshotQuery(const std::string &driveId,
   return buffer.GetString();
 }
 
-std::vector<EntityRevision> DriveReader::parseRevisions(
-    const std::string &payload) {
+Result<std::vector<EntityRevision>>
+DriveReader::parseRevisions(const std::string &payload) {
   rapidjson::Document doc;
   if (doc.Parse(payload.c_str()).HasParseError() || !doc.IsObject() ||
       !doc.HasMember("data") || !doc["data"].IsObject() ||
@@ -265,7 +265,8 @@ std::vector<EntityRevision> DriveReader::parseRevisions(
       !doc["data"]["transactions"].IsObject() ||
       !doc["data"]["transactions"].HasMember("edges") ||
       !doc["data"]["transactions"]["edges"].IsArray())
-    throw std::runtime_error("DriveReader: invalid GraphQL response");
+    return makeError(ErrorCode::Parse,
+                     "DriveReader: invalid GraphQL response");
 
   std::vector<EntityRevision> revisions;
   for (auto &edge : doc["data"]["transactions"]["edges"].GetArray()) {
@@ -294,6 +295,20 @@ std::vector<EntityRevision> DriveReader::parseRevisions(
           rev.tags.emplace_back(tag["name"].GetString(),
                                 tag["value"].GetString());
         }
+      }
+    }
+
+    // Transactions that are not mined yet (or bundled DataItems without a
+    // block) still carry a Unix-Time tag. Use it as a fallback timestamp so
+    // newer revisions (rename/move/update) still win over older ones.
+    if (rev.timestamp == 0) {
+      const std::string unixTag = Tags::get(rev.tags, tags::kUnixTime);
+      if (!unixTag.empty()) {
+        char *end = nullptr;
+        const unsigned long long value =
+            std::strtoull(unixTag.c_str(), &end, 10);
+        if (end != unixTag.c_str() && *end == '\0')
+          rev.timestamp = static_cast<std::uint64_t>(value);
       }
     }
 
@@ -414,40 +429,42 @@ DriveState DriveReader::buildState(const std::vector<EntityRevision> &revisions,
       if (!decrypted) continue; // wrong password or tampered data; skip
     }
 
-    try {
-      if (entityType == tags::kEntityDrive) {
-        auto drive = Metadata::driveFromJson(metaJson);
-        drive.driveId = entityId;
-        drive.privacy = privacy;
-        drive.cipher = cipher;
-        drive.cipherIv = cipherIv;
-        drive.driveAuthMode = Tags::get(rev.tags, tags::kDriveAuthMode);
-        drive.signatureType = signatureType;
-        drive.driveKeyDerivation = driveKeyDerivation;
-        drive.driveKeyId = Tags::get(rev.tags, tags::kDriveKeyId);
-        drive.unixTime = rev.timestamp;
-        state.drive = drive;
-      } else if (entityType == tags::kEntityFolder) {
-        auto folder = Metadata::folderFromJson(metaJson);
-        folder.folderId = entityId;
-        folder.driveId = driveId;
-        folder.parentFolderId = Tags::get(rev.tags, tags::kParentFolderId);
-        folder.cipher = cipher;
-        folder.cipherIv = cipherIv;
-        folder.unixTime = rev.timestamp;
-        state.folders[entityId] = folder;
-      } else if (entityType == tags::kEntityFile) {
-        auto file = Metadata::fileFromJson(metaJson);
-        file.fileId = entityId;
-        file.driveId = driveId;
-        file.parentFolderId = Tags::get(rev.tags, tags::kParentFolderId);
-        file.cipher = cipher;
-        file.cipherIv = cipherIv;
-        file.unixTime = rev.timestamp;
-        state.files[entityId] = file;
-      }
-    } catch (const std::exception &) {
-      // Malformed metadata; skip this entity.
+    if (entityType == tags::kEntityDrive) {
+      auto parsed = Metadata::driveFromJson(metaJson);
+      if (!parsed) continue; // Malformed metadata; skip this entity.
+      auto drive = std::move(*parsed);
+      drive.driveId = entityId;
+      drive.privacy = privacy;
+      drive.cipher = cipher;
+      drive.cipherIv = cipherIv;
+      drive.driveAuthMode = Tags::get(rev.tags, tags::kDriveAuthMode);
+      drive.signatureType = signatureType;
+      drive.driveKeyDerivation = driveKeyDerivation;
+      drive.driveKeyId = Tags::get(rev.tags, tags::kDriveKeyId);
+      drive.unixTime = rev.timestamp;
+      state.drive = std::move(drive);
+    } else if (entityType == tags::kEntityFolder) {
+      auto parsed = Metadata::folderFromJson(metaJson);
+      if (!parsed) continue;
+      auto folder = std::move(*parsed);
+      folder.folderId = entityId;
+      folder.driveId = driveId;
+      folder.parentFolderId = Tags::get(rev.tags, tags::kParentFolderId);
+      folder.cipher = cipher;
+      folder.cipherIv = cipherIv;
+      folder.unixTime = rev.timestamp;
+      state.folders[entityId] = std::move(folder);
+    } else if (entityType == tags::kEntityFile) {
+      auto parsed = Metadata::fileFromJson(metaJson);
+      if (!parsed) continue;
+      auto file = std::move(*parsed);
+      file.fileId = entityId;
+      file.driveId = driveId;
+      file.parentFolderId = Tags::get(rev.tags, tags::kParentFolderId);
+      file.cipher = cipher;
+      file.cipherIv = cipherIv;
+      file.unixTime = rev.timestamp;
+      state.files[entityId] = std::move(file);
     }
   }
 
@@ -501,7 +518,7 @@ std::vector<EntityRevision> DriveReader::fetchAllRevisions(
     if (payload.empty())
       throw std::runtime_error("DriveReader: empty GraphQL response");
 
-    auto page = parseRevisions(payload);
+    auto page = unwrapOrThrow(parseRevisions(payload));
     revisions.insert(revisions.end(), page.begin(), page.end());
 
     // Check for a next page via the pageInfo cursor.
@@ -563,7 +580,7 @@ Snapshot DriveReader::fetchSnapshot(const std::string &driveId) {
     if (payload.empty())
       throw std::runtime_error("DriveReader: empty GraphQL response");
 
-    auto page = parseRevisions(payload);
+    auto page = unwrapOrThrow(parseRevisions(payload));
     snapRevs.insert(snapRevs.end(), page.begin(), page.end());
 
     rapidjson::Document doc;
@@ -602,7 +619,7 @@ Snapshot DriveReader::fetchSnapshot(const std::string &driveId) {
 
   // Fetch the snapshot's data body and parse it.
   std::string data = fetchTxDataRaw(_host, _port, newest->txId, false);
-  Snapshot snap = SnapshotParser::parse(data);
+  Snapshot snap = unwrapOrThrow(SnapshotParser::parse(data));
   snap.snapshotId = Tags::get(newest->tags, tags::kSnapshotId);
   snap.driveId = driveId;
   snap.blockStart = 0;
@@ -651,7 +668,7 @@ DriveSignatureEntity DriveReader::readDriveSignature(
     if (payload.empty())
       throw std::runtime_error("DriveReader: empty GraphQL response");
 
-    auto page = parseRevisions(payload);
+    auto page = unwrapOrThrow(parseRevisions(payload));
     sigRevs.insert(sigRevs.end(), page.begin(), page.end());
 
     rapidjson::Document doc;
@@ -782,7 +799,7 @@ DriveReader::loadDriveKeyRing(const std::string &driveId,
     if (payload.empty())
       throw std::runtime_error("DriveReader: empty GraphQL response");
 
-    auto page = parseRevisions(payload);
+    auto page = unwrapOrThrow(parseRevisions(payload));
     keyRevs.insert(keyRevs.end(), page.begin(), page.end());
 
     rapidjson::Document doc;
@@ -1086,7 +1103,7 @@ DriveState DriveReader::readDrive(SnapshotCache *cache,
     if (payload.empty())
       throw std::runtime_error("DriveReader: empty GraphQL response");
 
-    auto page = parseRevisions(payload);
+    auto page = unwrapOrThrow(parseRevisions(payload));
     // Skip revisions already covered by the snapshot.
     for (auto &rev : page) {
       if (rev.blockHeight >= minBlock) allRevisions.push_back(std::move(rev));

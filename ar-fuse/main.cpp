@@ -26,6 +26,7 @@
 #include <fuse3/fuse.h>
 
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -374,7 +375,166 @@ int opRead(const char *path, char *buf, std::size_t size, off_t offset,
   return static_cast<int>(toCopy);
 }
 
-// mkdir: create a folder inside the drive.
+// ---------------------------------------------------------------------------
+// Rename / move helpers
+// ---------------------------------------------------------------------------
+
+enum class FuseEntityKind { Folder, File };
+
+// Splits an absolute FUSE path into components and checks that the first
+// component is the drive's root folder name.
+bool splitFusePath(const std::string &path, const std::string &rootName,
+                   std::vector<std::string> &parts) {
+  parts.clear();
+  if (path.empty() || path[0] != '/') return false;
+  std::string rel = path.substr(1);
+  if (rel.empty()) return false;
+  std::size_t pos = 0;
+  while (pos < rel.size()) {
+    auto slash = rel.find('/', pos);
+    if (slash == std::string::npos) {
+      parts.push_back(rel.substr(pos));
+      break;
+    }
+    if (slash > pos) parts.push_back(rel.substr(pos, slash - pos));
+    pos = slash + 1;
+  }
+  return !parts.empty() && parts[0] == rootName;
+}
+
+// Resolves the first componentCount components after the drive root to a
+// folder id. Returns an empty string if a component is not found.
+std::string resolveFolderPath(const FuseContext *c,
+                              const std::vector<std::string> &parts,
+                              std::size_t componentCount) {
+  std::string cur = c->state.drive.rootFolderId;
+  for (std::size_t i = 1; i < componentCount; ++i) {
+    bool found = false;
+    for (const auto &[id, f] : c->state.folders) {
+      if (f.parentFolderId == cur && f.name == parts[i]) {
+        cur = id;
+        found = true;
+        break;
+      }
+    }
+    if (!found) return "";
+  }
+  return cur;
+}
+
+// Looks up a child folder or file by name in a parent folder.
+bool findChildEntity(const FuseContext *c, const std::string &parentFolderId,
+                     const std::string &name, FuseEntityKind &kind,
+                     std::string &id) {
+  for (const auto &[fid, f] : c->state.folders) {
+    if (f.parentFolderId == parentFolderId && f.name == name) {
+      kind = FuseEntityKind::Folder;
+      id = fid;
+      return true;
+    }
+  }
+  for (const auto &[fid, f] : c->state.files) {
+    if (f.parentFolderId == parentFolderId && f.name == name) {
+      kind = FuseEntityKind::File;
+      id = fid;
+      return true;
+    }
+  }
+  return false;
+}
+
+// rename: rename or move a file or folder by uploading a new ArFS revision
+// with the same entity id and the updated name / Parent-Folder-Id. Earlier
+// revisions remain on Arweave permanently (Arweave is append-only storage).
+int opRename(const char *fromPath, const char *toPath, unsigned int flags) {
+  FuseContext *c = ctx();
+
+  // A wallet is required to sign the new metadata revision.
+  if (!c->wallet) return -EPERM;
+
+  // Only plain rename and RENAME_NOREPLACE are supported. RENAME_EXCHANGE and
+  // RENAME_WHITEOUT would require deleting/mutating entities, which ArFS and
+  // Arweave do not allow.
+  if ((flags & ~static_cast<unsigned int>(RENAME_NOREPLACE)) != 0)
+    return -EINVAL;
+
+  const std::string rootName = c->state.drive.name;
+  std::vector<std::string> fromParts, toParts;
+  if (!splitFusePath(fromPath, rootName, fromParts) ||
+      !splitFusePath(toPath, rootName, toParts))
+    return -ENOENT;
+
+  // The drive root folder itself cannot be renamed or moved via FUSE.
+  if (fromParts.size() < 2 || toParts.size() < 2) return -EINVAL;
+
+  const std::string oldName = fromParts.back();
+  const std::string newName = toParts.back();
+  if (newName.empty() || newName == "." || newName == "..") return -EINVAL;
+
+  const std::string fromParent =
+      resolveFolderPath(c, fromParts, fromParts.size() - 1);
+  if (fromParent.empty()) return -ENOENT;
+
+  FuseEntityKind fromKind;
+  std::string fromId;
+  if (!findChildEntity(c, fromParent, oldName, fromKind, fromId))
+    return -ENOENT;
+
+  const std::string toParent =
+      resolveFolderPath(c, toParts, toParts.size() - 1);
+  if (toParent.empty()) return -ENOENT;
+
+  // Renaming/moving onto an existing entity is rejected: replacing would mean
+  // hiding/removing the existing entity, and uploaded Arweave data can never
+  // be deleted anyway.
+  FuseEntityKind dstKind;
+  std::string dstId;
+  if (findChildEntity(c, toParent, newName, dstKind, dstId)) {
+    if (dstId == fromId) return 0;  // same path/entity: no-op
+    return -EEXIST;
+  }
+
+  // A folder cannot be moved into itself or one of its descendants.
+  if (fromKind == FuseEntityKind::Folder) {
+    std::string cur = toParent;
+    while (!cur.empty()) {
+      if (cur == fromId) return -EINVAL;
+      auto it = c->state.folders.find(cur);
+      if (it == c->state.folders.end()) break;
+      cur = it->second.parentFolderId;
+    }
+  }
+
+  if (fromParent == toParent && oldName == newName) return 0;
+
+  try {
+    bool isPrivate =
+        (c->state.drive.privacy == artools::arfs::tags::kPrivacyPrivate);
+    artools::arfs::ArfsWriter writer;
+    if (fromKind == FuseEntityKind::Folder) {
+      auto folder = c->state.folders.at(fromId);
+      folder.parentFolderId = toParent;
+      folder.name = newName;
+      writer.updateFolder(*c->wallet, c->driveId, folder, isPrivate,
+                          c->password);
+      c->state.folders[fromId] = std::move(folder);
+    } else {
+      auto file = c->state.files.at(fromId);
+      file.parentFolderId = toParent;
+      file.name = newName;
+      writer.updateFile(*c->wallet, c->driveId, file, isPrivate, c->password);
+      c->state.files[fromId] = std::move(file);
+    }
+  } catch (const std::exception &e) {
+    std::cerr << "ar-fuse: rename '" << oldName << "' -> '" << newName
+              << "' failed: " << e.what() << std::endl;
+    return -EIO;
+  }
+
+  return 0;
+}
+
+// mkdir: create a folder inside the drive.// mkdir: create a folder inside the drive.
 int opMkdir(const char *path, mode_t) {
   FuseContext *c = ctx();
   std::string p = path;
@@ -599,6 +759,7 @@ fuse_operations makeOperations() {
   ops.open = opOpen;
   ops.read = opRead;
   ops.mkdir = opMkdir;
+  ops.rename = opRename;
   ops.create = opCreate;
   ops.write = opWrite;
   ops.release = opRelease;
@@ -782,7 +943,11 @@ int main(int argc, char **argv) {
         {"--gateway", artools::cli::Options::Value::Required, "a value"},
         {"--buffer", artools::cli::Options::Value::Required, "a path"},
     };
-    auto wallet = artools::cli::loadWallet(argv, argc, 2, loadOpts);
+    auto walletResult =
+        artools::cli::loadWalletResult(argv, argc, 2, loadOpts);
+    if (!walletResult)
+      return artools::cli::reportError(walletResult.error());
+    auto wallet = std::move(*walletResult);
 
     if (command == "mount") return cmdMount(wallet, argv, argc, 2);
 

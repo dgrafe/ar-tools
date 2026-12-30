@@ -82,7 +82,7 @@ TEST(ArfsSnapshot_tests, parse_extractsEntries) {
     ]
   })";
 
-  Snapshot snap = SnapshotParser::parse(json);
+  Snapshot snap = artools::unwrapOrThrow(SnapshotParser::parse(json));
   ASSERT_EQ(snap.entries.size(), 2u);
 
   EXPECT_EQ(snap.entries[0].txId, "tx1");
@@ -111,18 +111,23 @@ TEST(ArfsSnapshot_tests, parse_acceptsDirectArrayFormat) {
     }
   ])";
 
-  Snapshot snap = SnapshotParser::parse(json);
+  Snapshot snap = artools::unwrapOrThrow(SnapshotParser::parse(json));
   ASSERT_EQ(snap.entries.size(), 1u);
   EXPECT_EQ(snap.entries[0].txId, "tx1");
   EXPECT_EQ(snap.entries[0].blockHeight, 100u);
   EXPECT_EQ(snap.entries[0].metadataJson, "{\"name\":\"D\"}");
 }
 
-TEST(ArfsSnapshot_tests, parse_invalidJsonThrows) {
-  EXPECT_THROW(SnapshotParser::parse("not json"), std::runtime_error);
-  EXPECT_THROW(SnapshotParser::parse("{}"), std::runtime_error);
-  EXPECT_THROW(SnapshotParser::parse(R"({"txSnapshots":"x"})"),
-               std::runtime_error);
+TEST(ArfsSnapshot_tests, parse_invalidJsonReturnsError) {
+  auto invalid = SnapshotParser::parse("not json");
+  EXPECT_FALSE(invalid);
+  EXPECT_EQ(invalid.error().code, artools::ErrorCode::Parse);
+  auto empty = SnapshotParser::parse("{}");
+  EXPECT_FALSE(empty);
+  EXPECT_EQ(empty.error().code, artools::ErrorCode::Parse);
+  auto badEntries = SnapshotParser::parse(R"({"txSnapshots":"x"})");
+  EXPECT_FALSE(badEntries);
+  EXPECT_EQ(badEntries.error().code, artools::ErrorCode::Parse);
 }
 
 TEST(ArfsSnapshot_tests, parse_skipsEntriesWithoutId) {
@@ -132,7 +137,7 @@ TEST(ArfsSnapshot_tests, parse_skipsEntriesWithoutId) {
       {"gqlNode": {"tags": []}, "jsonMetadata": null}
     ]
   })";
-  Snapshot snap = SnapshotParser::parse(json);
+  Snapshot snap = artools::unwrapOrThrow(SnapshotParser::parse(json));
   ASSERT_EQ(snap.entries.size(), 1u);
   EXPECT_EQ(snap.entries[0].txId, "tx1");
 }

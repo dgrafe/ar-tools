@@ -22,6 +22,7 @@
 #include <optional>
 #include <string>
 
+#include "Error.h"
 #include "crypto/bip39.h"
 #include "crypto/jwk.h"
 #include "crypto/pem.h"
@@ -79,6 +80,20 @@ struct wallet {
      * @return     the balance in the requested unit
      */
     double getBalance(Unit unit) const;
+
+    /**
+     * @brief Queries the wallet balance in Winston without throwing.
+     * @return the balance in Winston, or a Network/Protocol error
+     */
+    Result<std::uint64_t> tryGetBalance() const;
+
+    /**
+     * @brief Queries the wallet balance in the requested unit without
+     *        throwing.
+     * @param unit the unit to return the balance in
+     * @return     the balance in the requested unit, or an error
+     */
+    Result<double> tryGetBalance(Unit unit) const;
 
   private:
     std::string _walletAddress;

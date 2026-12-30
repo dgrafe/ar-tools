@@ -17,6 +17,7 @@
 
 #include "arfs/Snapshot.h"
 
+#include <cstdlib>
 #include <fstream>
 #include <stdexcept>
 
@@ -55,11 +56,12 @@ std::uint64_t optionalUint64(const rapidjson::Value &obj, const char *name,
 
 } // namespace
 
-Snapshot SnapshotParser::parse(const std::string &json) {
+Result<Snapshot> SnapshotParser::parse(const std::string &json) {
   rapidjson::Document doc;
   if (doc.Parse(json.c_str()).HasParseError() || !doc.IsObject() &&
       !doc.IsArray())
-    throw std::runtime_error("Snapshot: invalid snapshot data JSON");
+    return makeError(ErrorCode::Parse,
+                     "Snapshot: invalid snapshot data JSON");
 
   // The snapshot data is a JSON array of {gqlNode, jsonMetadata} objects.
   // docs.ar.io wraps it in an object with a "txSnapshots" field; ardrive-web
@@ -70,7 +72,8 @@ Snapshot SnapshotParser::parse(const std::string &json) {
   } else if (doc.HasMember("txSnapshots") && doc["txSnapshots"].IsArray()) {
     entries = &doc["txSnapshots"];
   } else {
-    throw std::runtime_error("Snapshot: invalid snapshot data JSON");
+    return makeError(ErrorCode::Parse,
+                     "Snapshot: invalid snapshot data JSON");
   }
 
   Snapshot snapshot;
@@ -97,6 +100,19 @@ Snapshot SnapshotParser::parse(const std::string &json) {
           se.tags.emplace_back(tag["name"].GetString(),
                                tag["value"].GetString());
         }
+      }
+    }
+
+    // Fall back to the Unix-Time tag when the snapshot entry has no block
+    // timestamp (e.g. unmined/bundled transactions).
+    if (se.timestamp == 0) {
+      const std::string unixTag = Tags::get(se.tags, "Unix-Time");
+      if (!unixTag.empty()) {
+        char *end = nullptr;
+        const unsigned long long value =
+            std::strtoull(unixTag.c_str(), &end, 10);
+        if (end != unixTag.c_str() && *end == '\0')
+          se.timestamp = static_cast<std::uint64_t>(value);
       }
     }
 

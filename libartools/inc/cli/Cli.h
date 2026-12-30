@@ -20,15 +20,28 @@
 #include <functional>
 #include <string>
 
+#include "Error.h"
+
 namespace artools {
 namespace cli {
 
 /// Process exit codes shared by all CLI tools.
 constexpr int kExitSuccess = 0;
 constexpr int kExitError = 1;
+constexpr int kExitInvalidArgument = 2;
+constexpr int kExitNetwork = 3;
+constexpr int kExitProtocol = 4;
+constexpr int kExitIo = 5;
+constexpr int kExitBadPassword = 6;
+
+/// Maps an error category to a stable process exit code.
+int exitCodeFor(ErrorCode code);
 
 /// Prints "Error: <message>" to stderr.
 void printError(const std::string &message);
+
+/// Prints "Error: <message>" to stderr and returns the matching exit code.
+int reportError(const Error &error);
 
 /// Prints the shared version line ("ar-tools <version>") to stdout.
 void printVersion();

@@ -34,45 +34,56 @@ void addWalletSourceOptions(Options &options) {
   options.addValue("--pem", "a file path");
 }
 
+Result<artools::wallet::WalletInstance_t>
+loadWalletResult(char **argv, int argc, int start,
+                 const WalletLoadOptions &options) {
+  try {
+    Options opts;
+    addWalletSourceOptions(opts);
+    for (const auto &spec : options.extraOptions) opts.add(spec);
+    opts.allowPositionals(options.allowPositionals);
+    opts.parse(argv, argc, start, "unknown global option");
+
+    artools::wallet::WalletInstance_t wallet;
+
+    // Apply source options in order so the last one wins (as before).
+    for (const auto &name : opts.order()) {
+      if (name == "--mnemonic") {
+        std::string phrase = opts.hasValue("--mnemonic")
+                                 ? opts.value("--mnemonic")
+                                 : promptSecret("Enter mnemonic phrase: ");
+        artools::crypto::BIP39 bip39;
+        if (!bip39.initFromMnemonicString(phrase))
+          return makeError(ErrorCode::InvalidArgument,
+                           "Invalid mnemonic phrase");
+        wallet = artools::wallet::create(artools::crypto::JWK(bip39));
+      } else if (name == "--jwk") {
+        artools::crypto::JWK jwk(opts.value("--jwk"));
+        wallet = artools::wallet::create(jwk);
+      } else if (name == "--pem") {
+        artools::crypto::PEM pem(opts.value("--pem"));
+        wallet = artools::wallet::create(pem);
+      }
+    }
+
+    // No explicit source given: fall back to the default PEM file. If no
+    // phrase was given with --mnemonic the prompt above already produced one;
+    // wallet stays null only when no source option appeared at all.
+    if (!wallet && options.fallbackToDefaultPem) {
+      artools::crypto::PEM pem(defaultPemPath());
+      wallet = artools::wallet::create(pem);
+    }
+
+    return wallet;
+  } catch (const std::exception &e) {
+    return makeError(ErrorCode::InvalidArgument, e.what());
+  }
+}
+
 artools::wallet::WalletInstance_t
 loadWallet(char **argv, int argc, int start,
            const WalletLoadOptions &options) {
-  Options opts;
-  addWalletSourceOptions(opts);
-  for (const auto &spec : options.extraOptions) opts.add(spec);
-  opts.allowPositionals(options.allowPositionals);
-  opts.parse(argv, argc, start, "unknown global option");
-
-  artools::wallet::WalletInstance_t wallet;
-
-  // Apply source options in order so the last one wins (as before).
-  for (const auto &name : opts.order()) {
-    if (name == "--mnemonic") {
-      std::string phrase = opts.hasValue("--mnemonic")
-                               ? opts.value("--mnemonic")
-                               : promptSecret("Enter mnemonic phrase: ");
-      artools::crypto::BIP39 bip39;
-      if (!bip39.initFromMnemonicString(phrase))
-        throw std::runtime_error("Invalid mnemonic phrase");
-      wallet = artools::wallet::create(artools::crypto::JWK(bip39));
-    } else if (name == "--jwk") {
-      artools::crypto::JWK jwk(opts.value("--jwk"));
-      wallet = artools::wallet::create(jwk);
-    } else if (name == "--pem") {
-      artools::crypto::PEM pem(opts.value("--pem"));
-      wallet = artools::wallet::create(pem);
-    }
-  }
-
-  // No explicit source given: fall back to the default PEM file. If no
-  // phrase was given with --mnemonic the prompt above already produced one;
-  // wallet stays null only when no source option appeared at all.
-  if (!wallet && options.fallbackToDefaultPem) {
-    artools::crypto::PEM pem(defaultPemPath());
-    wallet = artools::wallet::create(pem);
-  }
-
-  return wallet;
+  return unwrapOrThrow(loadWalletResult(argv, argc, start, options));
 }
 
 artools::wallet::WalletInstance_t

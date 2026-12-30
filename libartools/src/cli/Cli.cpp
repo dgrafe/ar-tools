@@ -23,8 +23,30 @@
 namespace artools {
 namespace cli {
 
+int exitCodeFor(ErrorCode code) {
+  switch (code) {
+  case ErrorCode::InvalidArgument:
+    return kExitInvalidArgument;
+  case ErrorCode::Network:
+    return kExitNetwork;
+  case ErrorCode::Protocol:
+    return kExitProtocol;
+  case ErrorCode::Io:
+    return kExitIo;
+  case ErrorCode::BadPassword:
+    return kExitBadPassword;
+  default:
+    return kExitError;
+  }
+}
+
 void printError(const std::string &message) {
   std::cerr << "Error: " << message << '\n';
+}
+
+int reportError(const Error &error) {
+  printError(error.message);
+  return exitCodeFor(error.code);
 }
 
 void printVersion() {

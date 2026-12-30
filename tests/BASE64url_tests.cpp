@@ -15,7 +15,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-#include <crypto/Base64url.h>
+#include <crypto/base64url.h>
 #include <gtest/gtest.h>
 
 TEST(BASE64url_tests, Test_Vector1) {

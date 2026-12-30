@@ -74,6 +74,119 @@ std::string encrypt(const artools::crypto::HKDF::BinaryContainer_t &key,
   return std::string(cipher.begin(), cipher.end());
 }
 
+
+// Uploads a folder metadata revision (new or update) to Turbo.
+std::string uploadFolderRevision(TurboUpload &upload,
+                                 const artools::crypto::PEM &wallet,
+                                 const std::string &driveId,
+                                 const FolderEntity &folder, bool isPrivate,
+                                 const std::string &password) {
+  std::string folderJson = Metadata::folderToJson(folder);
+
+  std::vector<DataItem::Tag> folderTags = {
+      {tags::kArfs, tags::kArfsVersion},
+      {tags::kContentType, tags::kContentTypeJson},
+      {tags::kDriveId, driveId},
+      {tags::kEntityType, tags::kEntityFolder},
+      {tags::kFolderId, folder.folderId},
+      {tags::kUnixTime, std::to_string(unixTime())},
+  };
+  // Always set Parent-Folder-Id (the drive root for a top-level folder),
+  // matching the ArDrive reference implementation.
+  folderTags.push_back({tags::kParentFolderId, folder.parentFolderId});
+
+  std::string folderData = folderJson;
+
+  if (isPrivate) {
+    if (password.empty())
+      throw std::runtime_error("ArfsWriter: private drive needs a password");
+
+    // Derive the drive key (Signature-Type 2, HKDF).
+    auto driveKeys = deriveDriveKeys(wallet, driveId, tags::kSignatureType2,
+                                     "", password);
+    if (driveKeys.empty())
+      throw std::runtime_error("ArfsWriter: drive key derivation failed");
+    const auto &driveKey = driveKeys[0];
+
+    std::string folderIv = randomIv();
+    folderData = encrypt(driveKey, folderIv, folderJson);
+    folderTags.push_back({tags::kCipher, tags::kCipherAes256Gcm});
+    folderTags.push_back({tags::kCipherIv, folderIv});
+    for (auto &t : folderTags)
+      if (t.first == tags::kContentType) t.second = tags::kContentTypeOctetStream;
+  }
+
+  DataItem::BinaryContainer_t folderDataBytes(folderData.begin(),
+                                              folderData.end());
+  upload.upload(wallet, folderDataBytes, folderTags);
+
+  return folder.folderId;
+}
+
+// Uploads a file metadata revision to Turbo. The data transaction is uploaded
+// separately (the metadata only references its id). For a private drive, the
+// metadata is encrypted with the file key F = HKDF(driveKey, salt=0x00,
+// info=fileId). When the caller already derived the file key (createFile),
+// it is passed in via precomputedFileKey.
+std::string uploadFileMetadataRevision(
+    TurboUpload &upload, const artools::crypto::PEM &wallet,
+    const std::string &driveId, const FileEntity &file, bool isPrivate,
+    const std::string &password,
+    const artools::crypto::HKDF::BinaryContainer_t *precomputedFileKey) {
+  std::string fileJson = Metadata::fileToJson(file);
+
+  std::vector<DataItem::Tag> fileTags = {
+      {tags::kArfs, tags::kArfsVersion},
+      {tags::kContentType, tags::kContentTypeJson},
+      {tags::kDriveId, driveId},
+      {tags::kEntityType, tags::kEntityFile},
+      {tags::kFileId, file.fileId},
+      {tags::kUnixTime, std::to_string(unixTime())},
+  };
+  // Always set Parent-Folder-Id (the drive root for a top-level file),
+  // matching the ArDrive reference implementation.
+  fileTags.push_back({tags::kParentFolderId, file.parentFolderId});
+
+  std::string fileData = fileJson;
+  if (isPrivate) {
+    if (password.empty())
+      throw std::runtime_error("ArfsWriter: private drive needs a password");
+
+    artools::crypto::HKDF::BinaryContainer_t derivedKey;
+    const artools::crypto::HKDF::BinaryContainer_t *fileKey =
+        precomputedFileKey;
+    if (!fileKey) {
+      auto driveKeys = deriveDriveKeys(wallet, driveId, tags::kSignatureType2,
+                                       "", password);
+      if (driveKeys.empty())
+        throw std::runtime_error("ArfsWriter: drive key derivation failed");
+      auto fileIdBytes = UUID::toBytes(file.fileId);
+      artools::crypto::HKDF::BinaryContainer_t salt1(1, 0);
+      derivedKey = artools::crypto::HKDF::derive(driveKeys[0], salt1,
+                                                 fileIdBytes, 32);
+      fileKey = &derivedKey;
+    }
+
+    std::string fileIv = randomIv();
+    artools::crypto::BASE64url::CodingDataType ivBytes;
+    artools::crypto::BASE64url::decode(fileIv, ivBytes);
+    artools::crypto::AESGCM::BinaryContainer_t plain(fileJson.begin(),
+                                                     fileJson.end());
+    auto cipher =
+        artools::crypto::AESGCM::encrypt(*fileKey, ivBytes, plain);
+    fileData.assign(cipher.begin(), cipher.end());
+    fileTags.push_back({tags::kCipher, tags::kCipherAes256Gcm});
+    fileTags.push_back({tags::kCipherIv, fileIv});
+    for (auto &t : fileTags)
+      if (t.first == tags::kContentType) t.second = tags::kContentTypeOctetStream;
+  }
+
+  DataItem::BinaryContainer_t fileDataBytes(fileData.begin(), fileData.end());
+  upload.upload(wallet, fileDataBytes, fileTags);
+
+  return file.fileId;
+}
+
 } // namespace
 
 ArfsWriter::ArfsWriter() = default;
@@ -175,60 +288,32 @@ std::string ArfsWriter::createFolder(const artools::crypto::PEM &wallet,
                                      const std::string &rootFolderId,
                                      bool isPrivate,
                                      const std::string &password) {
-  // 1. Generate the Folder-Id.
-  std::string folderId = UUID::v4();
-
-  // 2. Build the Folder metadata JSON.
+  // 1. Generate the Folder-Id and build the Folder metadata JSON.
   FolderEntity folder;
-  folder.folderId = folderId;
+  folder.folderId = UUID::v4();
   folder.driveId = driveId;
   // A top-level folder (no explicit parent) is placed under the drive root.
   folder.parentFolderId =
       parentFolderId.empty() ? rootFolderId : parentFolderId;
   folder.name = name;
-  std::string folderJson = Metadata::folderToJson(folder);
 
-  // 3. Prepare the tags and data.
-  std::vector<DataItem::Tag> folderTags = {
-      {tags::kArfs, tags::kArfsVersion},
-      {tags::kContentType, tags::kContentTypeJson},
-      {tags::kDriveId, driveId},
-      {tags::kEntityType, tags::kEntityFolder},
-      {tags::kFolderId, folderId},
-      {tags::kUnixTime, std::to_string(unixTime())},
-  };
-  // Always set Parent-Folder-Id (the drive root for a top-level folder),
-  // matching the ArDrive reference implementation.
-  folderTags.push_back({tags::kParentFolderId, folder.parentFolderId});
+  // 2. Wrap the folder in a DataItem and upload it to Turbo.
+  return uploadFolderRevision(_upload, wallet, driveId, folder, isPrivate,
+                              password);
+}
 
-  std::string folderData = folderJson;
+std::string ArfsWriter::updateFolder(const artools::crypto::PEM &wallet,
+                                     const std::string &driveId,
+                                     const FolderEntity &folder,
+                                     bool isPrivate,
+                                     const std::string &password) {
+  if (folder.folderId.empty() || driveId.empty())
+    throw std::runtime_error("ArfsWriter: updateFolder requires a folder id");
 
-  // 4. For a private drive, derive the drive key and encrypt the metadata.
-  if (isPrivate) {
-    if (password.empty())
-      throw std::runtime_error("ArfsWriter: private drive needs a password");
-
-    // Derive the drive key (Signature-Type 2, HKDF).
-    auto driveKeys = deriveDriveKeys(wallet, driveId, tags::kSignatureType2,
-                                     "", password);
-    if (driveKeys.empty())
-      throw std::runtime_error("ArfsWriter: drive key derivation failed");
-    const auto &driveKey = driveKeys[0];
-
-    std::string folderIv = randomIv();
-    folderData = encrypt(driveKey, folderIv, folderJson);
-    folderTags.push_back({tags::kCipher, tags::kCipherAes256Gcm});
-    folderTags.push_back({tags::kCipherIv, folderIv});
-    for (auto &t : folderTags)
-      if (t.first == tags::kContentType) t.second = tags::kContentTypeOctetStream;
-  }
-
-  // 5. Wrap the folder in a DataItem and upload to Turbo.
-  DataItem::BinaryContainer_t folderDataBytes(folderData.begin(),
-                                              folderData.end());
-  _upload.upload(wallet, folderDataBytes, folderTags);
-
-  return folderId;
+  // Upload a new revision with the same Folder-Id. The caller has already
+  // applied the new name and/or parent folder id to the entity.
+  return uploadFolderRevision(_upload, wallet, driveId, folder, isPrivate,
+                              password);
 }
 
 std::string ArfsWriter::createSnapshot(const artools::crypto::PEM &wallet,
@@ -398,7 +483,7 @@ std::string ArfsWriter::createFile(const artools::crypto::PEM &wallet,
   }
   std::string dataTxId = _upload.upload(wallet, dataBytes, dataTags);
 
-  // 4. Build the file metadata JSON.
+  // 4. Build and upload the file metadata revision.
   FileEntity file;
   file.fileId = effectiveFileId;
   file.driveId = driveId;
@@ -408,42 +493,24 @@ std::string ArfsWriter::createFile(const artools::crypto::PEM &wallet,
   file.lastModifiedDate = unixTime() * 1000;
   file.dataTxId = dataTxId;
   file.dataContentType = dataContentType;
-  std::string fileJson = Metadata::fileToJson(file);
 
-  // 5. Prepare the metadata tags.
-  std::vector<DataItem::Tag> fileTags = {
-      {tags::kArfs, tags::kArfsVersion},
-      {tags::kContentType, tags::kContentTypeJson},
-      {tags::kDriveId, driveId},
-      {tags::kEntityType, tags::kEntityFile},
-      {tags::kFileId, effectiveFileId},
-      {tags::kUnixTime, std::to_string(unixTime())},
-  };
-  // Always set Parent-Folder-Id (the drive root for a top-level file),
-  // matching the ArDrive reference implementation.
-  fileTags.push_back({tags::kParentFolderId, effectiveParentFolderId});
+  return uploadFileMetadataRevision(_upload, wallet, driveId, file, isPrivate,
+                                    password,
+                                    isPrivate ? &fileKey : nullptr);
+}
 
-  // 6. For a private drive, encrypt the metadata with the file key.
-  std::string fileData = fileJson;
-  if (isPrivate) {
-    std::string fileIv = randomIv();
-    artools::crypto::BASE64url::CodingDataType ivBytes;
-    artools::crypto::BASE64url::decode(fileIv, ivBytes);
-    artools::crypto::AESGCM::BinaryContainer_t plain(fileJson.begin(),
-                                                     fileJson.end());
-    auto cipher = artools::crypto::AESGCM::encrypt(fileKey, ivBytes, plain);
-    fileData.assign(cipher.begin(), cipher.end());
-    fileTags.push_back({tags::kCipher, tags::kCipherAes256Gcm});
-    fileTags.push_back({tags::kCipherIv, fileIv});
-    for (auto &t : fileTags)
-      if (t.first == tags::kContentType) t.second = tags::kContentTypeOctetStream;
-  }
+std::string ArfsWriter::updateFile(const artools::crypto::PEM &wallet,
+                                   const std::string &driveId,
+                                   const FileEntity &file, bool isPrivate,
+                                   const std::string &password) {
+  if (file.fileId.empty() || file.dataTxId.empty() || driveId.empty())
+    throw std::runtime_error(
+        "ArfsWriter: updateFile requires a file id and dataTxId");
 
-  // 7. Upload the metadata transaction.
-  DataItem::BinaryContainer_t fileDataBytes(fileData.begin(), fileData.end());
-  _upload.upload(wallet, fileDataBytes, fileTags);
-
-  return effectiveFileId;
+  // Upload only a new metadata revision with the same File-Id; the existing
+  // data transaction is reused via file.dataTxId.
+  return uploadFileMetadataRevision(_upload, wallet, driveId, file, isPrivate,
+                                    password, nullptr);
 }
 
 std::string ArfsWriter::contentTypeForName(const std::string &name) {

@@ -72,8 +72,8 @@ void printUsage(const char *prog) {
             << "  --jwk <path>            load wallet from a JWK file\n"
             << "  --pem <path>            load wallet from a PEM file (overrides "
                "the default)\n"
-            << "  --force                 overwrite an existing file (only with "
-               "create-pem/create-jwk)\n"
+            << "  --force                 overwrite an existing file (with "
+               "create-pem/create-jwk/pem-to-jwk/jwk-to-pem)\n"
             << "  --gateway <host[:port]> use a custom Arweave gateway "
                "(default: arweave.net:443)\n\n"
             << "If no wallet source is given, the default PEM file "
@@ -172,16 +172,16 @@ int cmdBalance(const artools::wallet::WalletInstance_t &wallet,
   // Query the on-chain AR balance. If the gateway is unreachable or returns
   // an error, report 0 AR instead of failing the whole command.
   double arBalance = 0.0;
-  try {
-    if (gateway.empty())
-      arBalance = wallet->getBalance(artools::wallet::Unit::AR);
-    else
-      arBalance = artools::protocol::GetBalance(*wallet, host, port)
-                      .getBalance(artools::wallet::Unit::AR);
-  } catch (const std::exception &) {
-    // Gateway unreachable or error response: report 0 AR.
-    arBalance = 0.0;
-  }
+  const auto arResult =
+      gateway.empty()
+          ? wallet->tryGetBalance(artools::wallet::Unit::AR)
+          : artools::protocol::GetBalance::query(*wallet, host, port)
+                .transform([](std::uint64_t winston) {
+                  return static_cast<double>(winston) /
+                         static_cast<double>(
+                             artools::protocol::GetBalance::kWinstonPerAR);
+                });
+  if (arResult) arBalance = *arResult;
   std::cout << "AR balance: " << arBalance << " AR" << std::endl;
 
   double turboCredits = 0.0;
@@ -635,7 +635,11 @@ int main(int argc, char **argv) {
         {"--quantity", artools::cli::Options::Value::Required, "an amount"},
         {"--unit", artools::cli::Options::Value::Required, "a value"},
     };
-    auto wallet = artools::cli::loadWallet(argv, argc, 2, loadOpts);
+    auto walletResult =
+        artools::cli::loadWalletResult(argv, argc, 2, loadOpts);
+    if (!walletResult)
+      return artools::cli::reportError(walletResult.error());
+    auto wallet = std::move(*walletResult);
 
     // Extract a custom gateway if given (used by balance and send).
     std::string gateway;

@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "Error.h"
 #include "cli/Options.h"
 #include "wallet.h"
 
@@ -60,10 +61,23 @@ struct WalletLoadOptions {
  *                       no fallback is configured
  * @throws std::runtime_error on unknown options, missing values or invalid
  *                            key material
+ * @deprecated use loadWalletResult() instead
  */
+[[deprecated("use loadWalletResult()")]]
 artools::wallet::WalletInstance_t
 loadWallet(char **argv, int argc, int start,
            const WalletLoadOptions &options = WalletLoadOptions{});
+
+/**
+ * @brief Loads a wallet from the global wallet-source options without
+ *        throwing.
+ *
+ * Same behaviour as loadWallet(), but returns an InvalidArgument error for
+ * unknown options, missing values or invalid key material.
+ */
+Result<artools::wallet::WalletInstance_t>
+loadWalletResult(char **argv, int argc, int start,
+                 const WalletLoadOptions &options = WalletLoadOptions{});
 
 /**
  * @brief Returns a usable wallet, falling back to the default PEM file.

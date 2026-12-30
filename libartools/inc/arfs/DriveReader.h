@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "Error.h"
 #include "arfs/Entities.h"
 #include "arfs/Revisions.h"
 #include "arfs/Snapshot.h"
@@ -293,10 +294,11 @@ public:
    * without a network connection.
    *
    * @param payload the GraphQL JSON response body
-   * @return        the raw entity revisions
-   * @throws std::runtime_error if the payload is not valid GraphQL JSON
+   * @return        the raw entity revisions or a Parse error if the payload is
+   *                not valid GraphQL JSON
    */
-  static std::vector<EntityRevision> parseRevisions(const std::string &payload);
+  static Result<std::vector<EntityRevision>>
+  parseRevisions(const std::string &payload);
 
   /**
    * @brief Reconstructs a drive's current state from its revisions.

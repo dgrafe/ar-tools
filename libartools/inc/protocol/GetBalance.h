@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <string>
 
+#include "Error.h"
 #include "transport/TLSClient.h"
 #include "wallet.h"
 
@@ -53,7 +54,9 @@ public:
    *
    * @param wallet the wallet whose balance should be queried
    * @throws std::runtime_error if the balance request fails
+   * @deprecated use GetBalance::query() instead
    */
+  [[deprecated("use GetBalance::query()")]]
   explicit GetBalance(const artools::wallet::WalletInstance &wallet);
 
   /**
@@ -64,9 +67,23 @@ public:
    * @param host   the gateway hostname
    * @param port   the gateway port as a string
    * @throws std::runtime_error if the balance request fails
+   * @deprecated use GetBalance::query() instead
    */
+  [[deprecated("use GetBalance::query()")]]
   GetBalance(const artools::wallet::WalletInstance &wallet,
              const std::string &host, const std::string &port);
+
+  /**
+   * @brief Queries a wallet's balance without throwing.
+   *
+   * @param wallet the wallet whose balance should be queried
+   * @param host   the gateway hostname (defaults to arweave.net)
+   * @param port   the gateway port as a string (defaults to 443)
+   * @return       the balance in Winston, or a Network/Protocol error
+   */
+  static Result<std::uint64_t>
+  query(const artools::wallet::WalletInstance &wallet,
+        const std::string &host = kHost, const std::string &port = kPort);
 
   /**
    * @brief Returns the wallet address.

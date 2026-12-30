@@ -20,7 +20,7 @@
 #include <openssl/bio.h>
 #include <openssl/evp.h>
 
-#include "crypto/Base64.h"
+#include "crypto/base64.h"
 
 namespace artools {
 namespace crypto {

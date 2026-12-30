@@ -17,7 +17,6 @@
 
 #include "arfs/Metadata.h"
 
-#include <stdexcept>
 
 #include <rapidjson/document.h>
 #include <rapidjson/stringbuffer.h>
@@ -28,12 +27,15 @@ namespace arfs {
 
 namespace {
 
-// Reads a required string field, throwing if absent or not a string.
-std::string requireString(const rapidjson::Value &obj, const char *name) {
+// Reads a required string field, returning a Parse error if absent or not a
+// string.
+Result<std::string> requireString(const rapidjson::Value &obj,
+                                  const char *name) {
   if (!obj.HasMember(name) || !obj[name].IsString())
-    throw std::runtime_error(std::string("Metadata: missing or invalid field '") +
-                             name + "'");
-  return obj[name].GetString();
+    return makeError(ErrorCode::Parse,
+                     std::string("Metadata: missing or invalid field '") +
+                         name + "'");
+  return std::string(obj[name].GetString());
 }
 
 // Reads an optional string field, returning the default if absent.
@@ -100,14 +102,19 @@ std::string Metadata::driveToJson(const DriveEntity &drive) {
   return stringify(doc);
 }
 
-DriveEntity Metadata::driveFromJson(const std::string &json) {
+Result<DriveEntity> Metadata::driveFromJson(const std::string &json) {
   rapidjson::Document doc;
   if (doc.Parse(json.c_str()).HasParseError() || !doc.IsObject())
-    throw std::runtime_error("Metadata: invalid drive JSON");
+    return makeError(ErrorCode::Parse, "Metadata: invalid drive JSON");
+
+  auto name = requireString(doc, "name");
+  if (!name) return std::unexpected(name.error());
+  auto rootFolderId = requireString(doc, "rootFolderId");
+  if (!rootFolderId) return std::unexpected(rootFolderId.error());
 
   DriveEntity drive;
-  drive.name = requireString(doc, "name");
-  drive.rootFolderId = requireString(doc, "rootFolderId");
+  drive.name = std::move(*name);
+  drive.rootFolderId = std::move(*rootFolderId);
   drive.isHidden = optionalBool(doc, "isHidden");
   return drive;
 }
@@ -122,13 +129,16 @@ std::string Metadata::folderToJson(const FolderEntity &folder) {
   return stringify(doc);
 }
 
-FolderEntity Metadata::folderFromJson(const std::string &json) {
+Result<FolderEntity> Metadata::folderFromJson(const std::string &json) {
   rapidjson::Document doc;
   if (doc.Parse(json.c_str()).HasParseError() || !doc.IsObject())
-    throw std::runtime_error("Metadata: invalid folder JSON");
+    return makeError(ErrorCode::Parse, "Metadata: invalid folder JSON");
+
+  auto name = requireString(doc, "name");
+  if (!name) return std::unexpected(name.error());
 
   FolderEntity folder;
-  folder.name = requireString(doc, "name");
+  folder.name = std::move(*name);
   folder.isHidden = optionalBool(doc, "isHidden");
   return folder;
 }
@@ -160,16 +170,21 @@ std::string Metadata::fileToJson(const FileEntity &file) {
   return stringify(doc);
 }
 
-FileEntity Metadata::fileFromJson(const std::string &json) {
+Result<FileEntity> Metadata::fileFromJson(const std::string &json) {
   rapidjson::Document doc;
   if (doc.Parse(json.c_str()).HasParseError() || !doc.IsObject())
-    throw std::runtime_error("Metadata: invalid file JSON");
+    return makeError(ErrorCode::Parse, "Metadata: invalid file JSON");
+
+  auto name = requireString(doc, "name");
+  if (!name) return std::unexpected(name.error());
+  auto dataTxId = requireString(doc, "dataTxId");
+  if (!dataTxId) return std::unexpected(dataTxId.error());
 
   FileEntity file;
-  file.name = requireString(doc, "name");
+  file.name = std::move(*name);
   file.size = optionalUint64(doc, "size");
   file.lastModifiedDate = optionalUint64(doc, "lastModifiedDate");
-  file.dataTxId = requireString(doc, "dataTxId");
+  file.dataTxId = std::move(*dataTxId);
   file.dataContentType = optionalString(doc, "dataContentType");
   file.isHidden = optionalBool(doc, "isHidden");
   file.pinnedDataOwner = optionalString(doc, "pinnedDataOwner");

@@ -16,7 +16,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 #include <array>
-#include <crypto/SHA384.h>
+#include <crypto/sha384.h>
 #include <cstdint>
 #include <gtest/gtest.h>
 

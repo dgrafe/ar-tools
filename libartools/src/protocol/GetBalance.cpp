@@ -26,39 +26,52 @@ namespace protocol {
 GetBalance::GetBalance(const artools::wallet::WalletInstance &wallet)
     : GetBalance(wallet, kHost, kPort) {}
 
+Result<std::uint64_t>
+GetBalance::query(const artools::wallet::WalletInstance &wallet,
+                  const std::string &host, const std::string &port) {
+  try {
+    // The wallet already carries its Arweave address.
+    const std::string walletAddress = wallet.getWalletAddress();
+
+    // Build the HTTP GET request for the wallet balance.
+    std::string request =
+        "GET /wallet/" + walletAddress + "/balance HTTP/1.1\r\n"
+        "Host: " + host + "\r\n"
+        "User-Agent: ar-tools/" ARTOOLS_VERSION "\r\n"
+        "Accept: application/json\r\n"
+        "Connection: close\r\n"
+        "\r\n";
+
+    // Send the request over TLS and read the full response.
+    artools::transport::TLSClient client(host, port);
+    BinaryContainer_t reqBin(request.begin(), request.end());
+    client.write(reqBin);
+
+    BinaryContainer_t response;
+    client.read(response);
+
+    // Reject gateway error pages (4xx/5xx) instead of parsing them as a
+    // balance, which would silently report 0.
+    artools::transport::TLSClient::ensureHttpSuccess(response, "GetBalance");
+
+    // Extract the payload (body) and parse it as an unsigned integer.
+    std::string payload =
+        artools::transport::TLSClient::extractPayload(response);
+    if (payload.empty())
+      return makeError(ErrorCode::Protocol,
+                       "GetBalance: empty response payload");
+
+    return parseBalance(payload);
+  } catch (const std::exception &e) {
+    return makeError(ErrorCode::Network,
+                     std::string("GetBalance: ") + e.what());
+  }
+}
+
 GetBalance::GetBalance(const artools::wallet::WalletInstance &wallet,
                        const std::string &host, const std::string &port) {
-
-  // The wallet already carries its Arweave address.
   _walletAddress = wallet.getWalletAddress();
-
-  // Build the HTTP GET request for the wallet balance.
-  std::string request =
-      "GET /wallet/" + _walletAddress + "/balance HTTP/1.1\r\n"
-      "Host: " + host + "\r\n"
-      "User-Agent: ar-tools/" ARTOOLS_VERSION "\r\n"
-      "Accept: application/json\r\n"
-      "Connection: close\r\n"
-      "\r\n";
-
-  // Send the request over TLS and read the full response.
-  artools::transport::TLSClient client(host, port);
-  BinaryContainer_t reqBin(request.begin(), request.end());
-  client.write(reqBin);
-
-  BinaryContainer_t response;
-  client.read(response);
-
-  // Reject gateway error pages (4xx/5xx) instead of parsing them as a
-  // balance, which would silently report 0.
-  artools::transport::TLSClient::ensureHttpSuccess(response, "GetBalance");
-
-  // Extract the payload (body) and parse it as an unsigned integer.
-  std::string payload = artools::transport::TLSClient::extractPayload(response);
-  if (payload.empty())
-    throw std::runtime_error("GetBalance: empty response payload");
-
-  _balance = parseBalance(payload);
+  _balance = unwrapOrThrow(query(wallet, host, port));
 }
 
 std::uint64_t GetBalance::parseBalance(const std::string &payload) {

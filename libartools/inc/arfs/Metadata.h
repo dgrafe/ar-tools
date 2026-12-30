@@ -19,6 +19,7 @@
 
 #include <string>
 
+#include "Error.h"
 #include "arfs/Entities.h"
 
 namespace artools {
@@ -59,11 +60,10 @@ public:
    * ignored.
    *
    * @param json the JSON string
-   * @return     the parsed drive entity
-   * @throws std::runtime_error if the JSON is invalid or a required field is
-   *         missing
+   * @return     the parsed drive entity or a Parse error if the JSON is
+   *             invalid or a required field is missing
    */
-  static DriveEntity driveFromJson(const std::string &json);
+  static Result<DriveEntity> driveFromJson(const std::string &json);
 
   /**
    * @brief Serializes a folder entity's metadata JSON.
@@ -77,11 +77,10 @@ public:
    * @brief Parses a folder entity's metadata JSON.
    *
    * @param json the JSON string
-   * @return     the parsed folder entity
-   * @throws std::runtime_error if the JSON is invalid or a required field is
-   *         missing
+   * @return     the parsed folder entity or a Parse error if the JSON is
+   *             invalid or a required field is missing
    */
-  static FolderEntity folderFromJson(const std::string &json);
+  static Result<FolderEntity> folderFromJson(const std::string &json);
 
   /**
    * @brief Serializes a file entity's metadata JSON.
@@ -95,11 +94,10 @@ public:
    * @brief Parses a file entity's metadata JSON.
    *
    * @param json the JSON string
-   * @return     the parsed file entity
-   * @throws std::runtime_error if the JSON is invalid or a required field is
-   *         missing
+   * @return     the parsed file entity or a Parse error if the JSON is
+   *             invalid or a required field is missing
    */
-  static FileEntity fileFromJson(const std::string &json);
+  static Result<FileEntity> fileFromJson(const std::string &json);
 };
 
 } // namespace arfs

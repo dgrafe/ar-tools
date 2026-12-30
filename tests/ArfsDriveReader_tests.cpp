@@ -76,22 +76,45 @@ TEST(ArfsDriveReader_tests, parseRevisions_extractsTagsAndBlock) {
       "tx1", 100, 1669053323,
       {{"Entity-Type", "drive"}, {"Drive-Id", "d1"}, {"Drive-Privacy", "public"}}));
   auto revs = DriveReader::parseRevisions(payload);
-  ASSERT_EQ(revs.size(), 1u);
-  EXPECT_EQ(revs[0].txId, "tx1");
-  EXPECT_EQ(revs[0].blockHeight, 100u);
-  EXPECT_EQ(revs[0].timestamp, 1669053323u);
-  EXPECT_EQ(Tags::get(revs[0].tags, "Entity-Type"), "drive");
-  EXPECT_EQ(Tags::get(revs[0].tags, "Drive-Id"), "d1");
+  ASSERT_TRUE(revs);
+  ASSERT_EQ(revs->size(), 1u);
+  EXPECT_EQ((*revs)[0].txId, "tx1");
+  EXPECT_EQ((*revs)[0].blockHeight, 100u);
+  EXPECT_EQ((*revs)[0].timestamp, 1669053323u);
+  EXPECT_EQ(Tags::get((*revs)[0].tags, "Entity-Type"), "drive");
+  EXPECT_EQ(Tags::get((*revs)[0].tags, "Drive-Id"), "d1");
 }
 
-TEST(ArfsDriveReader_tests, parseRevisions_invalidPayloadThrows) {
-  EXPECT_THROW(DriveReader::parseRevisions("not json"), std::runtime_error);
-  EXPECT_THROW(DriveReader::parseRevisions("{}"), std::runtime_error);
+TEST(ArfsDriveReader_tests, parseRevisions_invalidPayloadReturnsError) {
+  auto invalid = DriveReader::parseRevisions("not json");
+  EXPECT_FALSE(invalid);
+  EXPECT_EQ(invalid.error().code, artools::ErrorCode::Parse);
+  auto empty = DriveReader::parseRevisions("{}");
+  EXPECT_FALSE(empty);
+  EXPECT_EQ(empty.error().code, artools::ErrorCode::Parse);
+}
+
+TEST(ArfsDriveReader_tests, parseRevisions_unminedUsesUnixTimeFallback) {
+  // Bundled/unmined transactions have block=null; the Unix-Time tag should
+  // provide the fallback timestamp used to order revisions.
+  std::string payload =
+      R"({"data":{"transactions":{"edges":[{"cursor":"c","node":{)"
+      R"("id":"tx1","owner":{"address":"addr"},"block":null,)"
+      R"("tags":[{"name":"Entity-Type","value":"folder"},)"
+      R"({"name":"Folder-Id","value":"f1"},)"
+      R"({"name":"Unix-Time","value":"1798659220"}]}}],)"
+      R"("pageInfo":{"hasNextPage":false}}}})";
+  auto revs = DriveReader::parseRevisions(payload);
+  ASSERT_TRUE(revs);
+  ASSERT_EQ(revs->size(), 1u);
+  EXPECT_EQ((*revs)[0].blockHeight, 0u);
+  EXPECT_EQ((*revs)[0].timestamp, 1798659220u);
 }
 
 TEST(ArfsDriveReader_tests, parseRevisions_emptyEdges) {
   auto revs = DriveReader::parseRevisions(makePayload(""));
-  EXPECT_TRUE(revs.empty());
+  ASSERT_TRUE(revs);
+  EXPECT_TRUE(revs->empty());
 }
 
 // --- buildState -------------------------------------------------------------

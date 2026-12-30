@@ -33,11 +33,22 @@ wallet::WalletInstance::WalletInstance(const artools::crypto::PEM &pem)
 }
 
 std::uint64_t wallet::WalletInstance::getBalance() const {
-  return artools::protocol::GetBalance(*this).getBalance();
+  return unwrapOrThrow(tryGetBalance());
 }
 
 double wallet::WalletInstance::getBalance(Unit unit) const {
-  return artools::protocol::GetBalance(*this).getBalance(unit);
+  return unwrapOrThrow(tryGetBalance(unit));
+}
+
+Result<std::uint64_t> wallet::WalletInstance::tryGetBalance() const {
+  return artools::protocol::GetBalance::query(*this);
+}
+
+Result<double> wallet::WalletInstance::tryGetBalance(Unit unit) const {
+  auto balance = artools::protocol::GetBalance::query(*this);
+  if (!balance) return std::unexpected(balance.error());
+  return static_cast<double>(*balance) /
+         static_cast<double>(static_cast<std::uint64_t>(unit));
 }
 
 } // namespace artools

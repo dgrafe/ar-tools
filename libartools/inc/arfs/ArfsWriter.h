@@ -20,6 +20,7 @@
 #include <string>
 
 #include "arfs/DataItem.h"
+#include "arfs/Entities.h"
 #include "arfs/TurboUpload.h"
 #include "crypto/pem.h"
 #include "types.h"
@@ -93,6 +94,28 @@ public:
                            const std::string &password);
 
   /**
+   * @brief Uploads a new revision of an existing folder.
+   *
+   * Uses the same Folder-Id as @p folder (a new ArFS revision) with the
+   * updated name and/or Parent-Folder-Id. The folder metadata is encrypted
+   * for a private drive exactly like createFolder(). Earlier revisions stay
+   * on Arweave permanently and remain publicly verifiable.
+   *
+   * @param wallet    the owning wallet
+   * @param driveId   the drive's UUID
+   * @param folder    the folder entity with the same folderId and the
+   *                  changed name/parentFolderId
+   * @param isPrivate whether the drive is private
+   * @param password  the drive password (required for private drives)
+   * @return          the unchanged Folder-Id
+   * @throws std::runtime_error if the folder id is empty or upload fails
+   */
+  std::string updateFolder(const artools::crypto::PEM &wallet,
+                           const std::string &driveId,
+                           const FolderEntity &folder, bool isPrivate,
+                           const std::string &password);
+
+  /**
    * @brief Creates a snapshot of a drive.
    *
    * Fetches all of the drive's transactions from the gateway, rolls them up
@@ -148,6 +171,30 @@ public:
                          const std::string &password,
                          const std::string &fileId = "",
                          const std::string &rootFolderId = "");
+
+  /**
+   * @brief Uploads a new metadata revision of an existing file.
+   *
+   * Uses the same File-Id as @p file (a new ArFS revision) with the updated
+   * name and/or Parent-Folder-Id. No new data transaction is uploaded: the
+   * metadata still references the existing dataTxId. The metadata is
+   * encrypted for a private drive with the file key derived from the File-Id.
+   * Earlier revisions stay on Arweave permanently and remain publicly
+   * verifiable.
+   *
+   * @param wallet    the owning wallet
+   * @param driveId   the drive's UUID
+   * @param file      the file entity with the same fileId and the changed
+   *                  name/parentFolderId
+   * @param isPrivate whether the drive is private
+   * @param password  the drive password (required for private drives)
+   * @return          the unchanged File-Id
+   * @throws std::runtime_error if the file id/dataTxId is empty or upload
+   *                            fails
+   */
+  std::string updateFile(const artools::crypto::PEM &wallet,
+                         const std::string &driveId, const FileEntity &file,
+                         bool isPrivate, const std::string &password);
 
   /**
    * @brief Creates an Arweave path manifest for a folder's files.
