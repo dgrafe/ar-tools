@@ -144,7 +144,7 @@ ar-tools/
 | **C++23 compiler** | Language standard (`std::expected`) | tested with GCC 15 / Clang 21 |
 | **OpenSSL (libssl-dev)** | Cryptography (RSA, SHA-256, HMAC, TLS) | `find_package(OpenSSL REQUIRED)` |
 | **GoogleTest (libgtest-dev)** | Unit tests | `find_package(GTest REQUIRED)` |
-| **RapidJSON (rapidjson-dev)** | JSON parsing (JWK, ArFS metadata, GraphQL, caches) | header-only; system package preferred, otherwise FetchContent (v1.1.0) |
+| **RapidJSON (rapidjson-dev)** | JSON parsing (JWK, ArFS metadata, GraphQL, caches) | header-only; system package preferred, otherwise FetchContent (pinned commit) |
 | **libargon2 (libargon2-dev)** | Argon2id password stretching (ArFS v0.16) | found via pkg-config or `find_library` |
 | **FUSE3 (libfuse3-dev)** | FUSE filesystem for `ar-fuse` (optional) | only built when FUSE3 is available |
 
@@ -162,8 +162,9 @@ cd build && ctest --output-on-failure
 ```
 
 > **Note**: If RapidJSON is not installed as a system package, CMake fetches a
-> pinned release (v1.1.0) via FetchContent. Under CMake ≥ 4 the option
-> `-DCMAKE_POLICY_VERSION_MINIMUM=3.5` may be required.
+> pinned RapidJSON commit via FetchContent and exposes only its headers (no
+> subdirectory build, no install step). The pinned commit is newer than v1.1.0
+> because v1.1.0 does not compile with C++23.
 
 The build artifacts are placed in `build/`:
 - `build/libartools.so` – the library

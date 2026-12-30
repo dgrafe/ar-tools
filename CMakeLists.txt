@@ -53,27 +53,32 @@ if(NOT FUSE3_FOUND)
 endif()
 
 # rapidjson is a header-only library. Prefer a system package; fall back to
-# fetching a pinned release if none is installed.
-find_package(RapidJSON QUIET)
-if(NOT RapidJSON_FOUND)
+# fetching a pinned commit if none is installed. The dependency stays private
+# to the library and is exposed through an interface target.
+find_package(RapidJSON CONFIG QUIET)
+if(TARGET RapidJSON::RapidJSON)
+  set(ARTOOLS_RAPIDJSON_TARGET RapidJSON::RapidJSON)
+elseif(RapidJSON_FOUND AND RAPIDJSON_INCLUDE_DIRS)
+  add_library(artools_rapidjson INTERFACE)
+  target_include_directories(artools_rapidjson SYSTEM INTERFACE
+    ${RAPIDJSON_INCLUDE_DIRS})
+  set(ARTOOLS_RAPIDJSON_TARGET artools_rapidjson)
+else()
   include(FetchContent)
   FetchContent_Declare(
     rapidjson
     GIT_REPOSITORY https://github.com/Tencent/rapidjson.git
-    GIT_TAG        v1.1.0
-    GIT_SHALLOW    TRUE)
-  # Only the header-only library is needed; skip rapidjson's own tests,
-  # examples and docs (which fail to build under newer compilers).
-  set(RAPIDJSON_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-  set(RAPIDJSON_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-  set(RAPIDJSON_BUILD_DOC OFF CACHE BOOL "" FORCE)
+    # Pinned master commit (v1.1.0 does not compile with C++23).
+    GIT_TAG        297637bc0a0f00dc504dbc1a47ebdaa577f8ae19
+    GIT_SHALLOW    FALSE
+    # Keep the header-only dependency out of the build graph: the
+    # nonexistent SOURCE_SUBDIR prevents add_subdirectory().
+    SOURCE_SUBDIR  _artools_header_only_no_subdir)
   FetchContent_MakeAvailable(rapidjson)
-  # RapidJSON's CMakeLists uses a global include_directories() rather than a
-  # target_include_directories(), so the include path is not propagated to
-  # consumers. Add it explicitly.
-  set(RAPIDJSON_INCLUDE_DIR ${rapidjson_SOURCE_DIR}/include)
-else()
-  set(RAPIDJSON_INCLUDE_DIR ${RapidJSON_INCLUDE_DIRS})
+  add_library(artools_rapidjson INTERFACE)
+  target_include_directories(artools_rapidjson SYSTEM INTERFACE
+    $<BUILD_INTERFACE:${rapidjson_SOURCE_DIR}/include>)
+  set(ARTOOLS_RAPIDJSON_TARGET artools_rapidjson)
 endif()
 
 # --- Library -----------------------------------------------------------------
@@ -131,22 +136,19 @@ target_include_directories(artools
   PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/libartools/inc>
     $<INSTALL_INTERFACE:include>)
-# rapidjson is header-only and only used internally by the library sources, so
-# its include directory is PRIVATE (#19).
-target_include_directories(artools PRIVATE ${RAPIDJSON_INCLUDE_DIR})
 # Expose the project version to the library sources (e.g. for the User-Agent).
 target_compile_definitions(artools
   PUBLIC
     ARTOOLS_VERSION="${PROJECT_VERSION}")
-# rapidjson is header-only: it contributes only an include directory, never a
-# link library (there is no librapidjson to link against).
 # OpenSSL is PRIVATE: no public header includes OpenSSL headers anymore (the
 # OpenSSL types were moved behind Pimpl/helper classes), so consumers do not
-# need OpenSSL's include paths or link libraries.
+# need OpenSSL's include paths or link libraries. RapidJSON is header-only
+# and private as well.
 target_link_libraries(artools
   PRIVATE
     OpenSSL::Crypto
-    OpenSSL::SSL)
+    OpenSSL::SSL
+    ${ARTOOLS_RAPIDJSON_TARGET})
 # Argon2 is linked via the resolved library (#18).
 if(ARGON2_LIBRARY)
   target_link_libraries(artools PRIVATE ${ARGON2_LIBRARY})
