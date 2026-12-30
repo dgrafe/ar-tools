@@ -19,11 +19,12 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
+
+#include "cli/Options.h"
 
 namespace artools {
 namespace cli {
-
-class Options;
 
 /**
  * @brief An owned secret string that is wiped on destruction.
@@ -104,6 +105,14 @@ SecretString readSecretFile(const std::string &path);
  * @throws std::runtime_error if no non-empty secret was provided
  */
 SecretString readSecretStdin();
+
+/**
+ * @brief Returns the option specs for the shared password options.
+ *
+ * Used both to register the options on a command parser and to let the wallet
+ * scan tolerate them in argv.
+ */
+std::vector<Options::Spec> passwordOptionSpecs();
 
 /**
  * @brief Registers the shared password options on an Options parser.

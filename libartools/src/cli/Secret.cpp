@@ -187,10 +187,16 @@ SecretString readSecretStdin() {
   return secret;
 }
 
+std::vector<Options::Spec> passwordOptionSpecs() {
+  return {
+      {"--password", Options::Value::None},
+      {"--password-file", Options::Value::Required, "a file path"},
+      {"--password-stdin", Options::Value::None},
+  };
+}
+
 void addPasswordOptions(Options &options) {
-  options.addFlag("--password");
-  options.addValue("--password-file", "a file path");
-  options.addFlag("--password-stdin");
+  for (const auto &spec : passwordOptionSpecs()) options.add(spec);
 }
 
 SecretString readPasswordOption(Options &options, const std::string &prompt) {

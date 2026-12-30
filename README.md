@@ -50,11 +50,22 @@ ar-tools/
 │   ├── ar-fuse.md
 │   └── library.md
 ├── ar-wallet/
-│   └── main.cpp                # ar-wallet CLI utility
+│   ├── main.cpp                # ar-wallet CLI dispatch
+│   ├── Usage.{h,cpp}           # usage/help text
+│   ├── Commands.h              # command handler declarations
+│   ├── WalletCommands.cpp      # balance/send/top-up/payment commands
+│   └── KeyCommands.cpp         # key creation/conversion commands
 ├── ar-drive/
-│   └── main.cpp                # ar-drive CLI utility (ArFS drives)
+│   ├── main.cpp                # ar-drive CLI dispatch
+│   ├── Usage.{h,cpp}           # usage/help text
+│   ├── Common.{h,cpp}          # shared options, gateway and drive helpers
+│   ├── Commands.h              # command handler declarations
+│   ├── DriveCommands.cpp       # read/sync commands
+│   └── WriteCommands.cpp       # create/upload/rename/move commands
 ├── ar-fuse/
-│   └── main.cpp                # ar-fuse CLI utility (FUSE filesystem, optional)
+│   ├── main.cpp                # ar-fuse CLI and mount lifecycle
+│   ├── FuseContext.h           # shared filesystem state
+│   ├── FuseOps.{h,cpp}         # FUSE callbacks and operations table
 ├── libartools/
 │   ├── inc/                    # Public headers
 │   │   ├── Error.h             # ErrorCode + Result<T> (std::expected)

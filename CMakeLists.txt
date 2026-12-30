@@ -155,15 +155,26 @@ else()
 endif()
 
 # --- Executable --------------------------------------------------------------
-add_executable(ar-wallet ar-wallet/main.cpp)
+add_executable(ar-wallet
+  ar-wallet/main.cpp
+  ar-wallet/Usage.cpp
+  ar-wallet/WalletCommands.cpp
+  ar-wallet/KeyCommands.cpp)
 target_link_libraries(ar-wallet PRIVATE artools)
 
-add_executable(ar-drive ar-drive/main.cpp)
+add_executable(ar-drive
+  ar-drive/main.cpp
+  ar-drive/Usage.cpp
+  ar-drive/Common.cpp
+  ar-drive/DriveCommands.cpp
+  ar-drive/WriteCommands.cpp)
 target_link_libraries(ar-drive PRIVATE artools)
 
 # ar-fuse: FUSE filesystem for ArFS drives (only built when FUSE3 is present).
 if(FUSE3_FOUND)
-  add_executable(ar-fuse ar-fuse/main.cpp)
+  add_executable(ar-fuse
+    ar-fuse/main.cpp
+    ar-fuse/FuseOps.cpp)
   if(FUSE3_INCLUDE_DIRS)
     target_include_directories(ar-fuse PRIVATE ${FUSE3_INCLUDE_DIRS})
   else()
