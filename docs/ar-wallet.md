@@ -32,14 +32,43 @@ Each command provides command-specific help: `ar-wallet <command> --help`.
 
 | Option | Description |
 |---|---|
-| `--mnemonic ["<phrase>"]` | Loads the wallet from a BIP-39 phrase; without a phrase, prompts interactively |
+| `--mnemonic` | Prompts for a BIP-39 phrase with terminal echo disabled |
+| `--mnemonic-file <path>` | Loads the wallet from the first line of a mnemonic file (must be owner-only, `0600`) |
+| `--mnemonic-stdin` | Reads the mnemonic phrase from stdin |
 | `--jwk <path>` | Loads the wallet from a JWK file |
 | `--pem <path>` | Loads the wallet from a PEM file (overrides the default) |
 | `--force` | Overwrites an existing output file (with `create-pem`, `create-jwk`, `pem-to-jwk`, `jwk-to-pem`) |
 | `--gateway <host[:port]>` | Uses a custom Arweave gateway for network queries (`balance`, `send`); default: `arweave.net:443` |
 
+Passing a phrase as an option value (`--mnemonic "<phrase>"`) is rejected
+because it is visible in process listings and shell history; use interactive
+input, a `0600` file via `--mnemonic-file`, or `--mnemonic-stdin`. The three
+mnemonic sources are mutually exclusive.
+
 If **no** source is given, the default wallet at `~/.ar-tools/wallet.pem` is
 used.
+
+### Non-interactive Examples (stdin and files)
+
+The mnemonic is read from the first line; CR/LF are trimmed. Keep secret files
+owner-only (`0600`).
+
+```bash
+# Mnemonic from a file via stdin (file should be 0600)
+ar-wallet address --mnemonic-stdin < ~/.config/ar-tools/mnemonic.txt
+
+# Mnemonic from a secret manager
+pass show ar-tools/mnemonic | ar-wallet balance --mnemonic-stdin
+
+# Mnemonic via --mnemonic-file (regular, non-symlink, owner-only 0600)
+ar-wallet address --mnemonic-file ~/.config/ar-tools/mnemonic.txt
+```
+
+Avoid `echo`/`printf` of secrets directly in an interactive shell, because the
+command ends up in the shell history; use a `0600` file, a pipe from your secret
+manager, or the interactive `--mnemonic` prompt. The mnemonic sources are
+mutually exclusive; pass at most one of `--mnemonic`, `--mnemonic-file` and
+`--mnemonic-stdin`.
 
 ## Examples
 

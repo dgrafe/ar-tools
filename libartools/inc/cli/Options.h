@@ -32,7 +32,7 @@ namespace cli {
  * argv range. Supported option forms:
  *   - flags:            --force
  *   - required values:  --out <path>
- *   - optional values:  --password [<pw>] (a value is consumed when the next
+ *   - optional values:  --color [<when>] (a value is consumed when the next
  *                       argument does not start with '-')
  *
  * Parsing errors are reported as std::runtime_error with the same wording the
@@ -101,15 +101,6 @@ public:
   std::string value(const std::string &name,
                     const std::string &fallback = "") const;
 
-  /**
-   * @brief Returns the option's value, prompting for a secret if needed.
-   *
-   * If the option is absent an empty string is returned. If the option was
-   * given without a value, @p prompt is printed and a line is read from stdin
-   * with terminal echo disabled. This is used for --password.
-   */
-  std::string valueOrPrompt(const std::string &name,
-                            const std::string &prompt) const;
 
   /// Non-option arguments in order of appearance.
   const std::vector<std::string> &positionals() const { return _positionals; }

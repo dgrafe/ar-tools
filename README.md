@@ -223,14 +223,24 @@ The ArFS implementation follows the official ArFS specification:
 - Sensitive in-memory state (mnemonic, root seed, DRBG state) is
   cryptographically overwritten (`OPENSSL_cleanse`) when a BIP-39 instance is
   destroyed.
-- The interactive mnemonic input (`--mnemonic` without an argument) prevents
-  the phrase from appearing in the shell history, and disables the terminal
-  echo so it does not remain in the scrollback either. Prefer it over passing
-  the phrase as a command-line argument, which is visible in the process list.
-- The drive password (`--password`) is likewise visible in the process list
-  and shell history when passed as a command-line argument. Prefer `--password`
-  **without** a value, which prompts interactively with the terminal echo
-  disabled. The same applies to `ar-fuse mount`.
+- Mnemonic input via `--mnemonic` prompts interactively with the terminal echo
+  disabled, so the phrase does not appear in the shell history, process list or
+  scrollback. For scripts, use `--mnemonic-file <path>` (first line of an
+  owner-only `0600` regular file) or `--mnemonic-stdin` (pipe/secret manager).
+  Passing a phrase as an option value (`--mnemonic "<phrase>"`) is rejected on
+  purpose: command-line arguments are visible in the process list and shell
+  history.
+- Drive passwords support the same three sources: `--password` (prompts with
+  echo disabled), `--password-file <path>` (owner-only `0600` file) and
+  `--password-stdin` (pipe/secret manager); the sources are mutually exclusive.
+  An inline password value is rejected. This applies to `ar-drive` and
+  `ar-fuse mount`.
+- CLI secrets are held in a wiping string type (`SecretString`), which calls
+  `OPENSSL_cleanse` on destruction. Interactive reads restore terminal echo
+  with an RAII guard, even on errors. Examples for `--password-stdin`/
+  `--password-file` and `--mnemonic-stdin`/`--mnemonic-file` are in
+  [docs/ar-drive.md](docs/ar-drive.md), [docs/ar-fuse.md](docs/ar-fuse.md) and
+  [docs/ar-wallet.md](docs/ar-wallet.md).
 - `send` checks the wallet balance locally before signing: an amount that
   exceeds the balance plus the transaction fee is rejected without a network
   submission.

@@ -16,19 +16,19 @@ ar-drive <command> [global options]
 
 | Command | Description |
 |---|---|
-| `list-drives [--password <pw>]` | Lists the ArFS drives of the wallet |
-| `drive-info <drive-id\|drive-name> [--password <pw>]` | Shows a drive's metadata |
-| `list-files <drive-id\|drive-name> [--password <pw>]` | Lists the files and folders of a drive |
-| `download <drive-id\|drive-name> <file-id\|file-name> [--password <pw>] [--out <path>\|--stdout]` | Downloads a file's data |
-| `sync <drive-id\|drive-name> [--password <pw>] [--cache <path>]` | Syncs a drive's state to a local cache |
-| `create-drive <name> [--private] [--password <pw>]` | Creates a new drive (public or private) |
-| `create-folder <drive-id> <name> [--parent <folder-id>] [--password <pw>]` | Creates a folder inside a drive |
-| `create-snapshot <drive-id> [--password <pw>]` | Creates a snapshot of a drive |
-| `create-manifest <drive-id> [--folder <folder-id>] [--password <pw>]` | Creates a path manifest for a folder |
-| `upload <drive-id> <path> [--parent <folder-id>] [--content-type <type>] [--password <pw>]` | Uploads a file to a drive |
-| `upload-folder <drive-id> <path> [--parent <folder-id>] [--password <pw>]` | Recursively uploads a directory to a drive |
-| `rename <drive-id\|drive-name> <file-or-folder-id\|name> <new-name> [--parent <folder-id>] [--password <pw>]` | Renames (and optionally moves) a file or folder via a new ArFS revision |
-| `move <drive-id\|drive-name> <file-or-folder-id\|name> <folder-id\|folder-name> [--password <pw>]` | Moves a file or folder to another folder via a new ArFS revision |
+| `list-drives [--password]` | Lists the ArFS drives of the wallet |
+| `drive-info <drive-id\|drive-name> [--password]` | Shows a drive's metadata |
+| `list-files <drive-id\|drive-name> [--password]` | Lists the files and folders of a drive |
+| `download <drive-id\|drive-name> <file-id\|file-name> [--password] [--out <path>\|--stdout]` | Downloads a file's data |
+| `sync <drive-id\|drive-name> [--password] [--cache <path>]` | Syncs a drive's state to a local cache |
+| `create-drive <name> [--private] [--password]` | Creates a new drive (public or private) |
+| `create-folder <drive-id> <name> [--parent <folder-id>] [--password]` | Creates a folder inside a drive |
+| `create-snapshot <drive-id> [--password]` | Creates a snapshot of a drive |
+| `create-manifest <drive-id> [--folder <folder-id>] [--password]` | Creates a path manifest for a folder |
+| `upload <drive-id> <path> [--parent <folder-id>] [--content-type <type>] [--password]` | Uploads a file to a drive |
+| `upload-folder <drive-id> <path> [--parent <folder-id>] [--password]` | Recursively uploads a directory to a drive |
+| `rename <drive-id\|drive-name> <file-or-folder-id\|name> <new-name> [--parent <folder-id>] [--password]` | Renames (and optionally moves) a file or folder via a new ArFS revision |
+| `move <drive-id\|drive-name> <file-or-folder-id\|name> <folder-id\|folder-name> [--password]` | Moves a file or folder to another folder via a new ArFS revision |
 | `help` | Shows the help |
 | `version` | Shows the version |
 
@@ -52,11 +52,67 @@ Each command provides command-specific help: `ar-drive <command> --help`.
 
 | Option | Description |
 |---|---|
-| `--mnemonic ["<phrase>"]` | Loads the wallet from a BIP-39 phrase; without a phrase, prompts interactively |
+| `--mnemonic` | Prompts for a BIP-39 phrase with terminal echo disabled |
+| `--mnemonic-file <path>` | Loads the wallet from the first line of a mnemonic file (must be owner-only, `0600`) |
+| `--mnemonic-stdin` | Reads the mnemonic phrase from stdin |
 | `--jwk <path>` | Loads the wallet from a JWK file |
 | `--pem <path>` | Loads the wallet from a PEM file (overrides the default) |
 | `--gateway <host[:port]>` | Custom Arweave gateway (default: `turbo-gateway.com:443`) |
 | `--owner <address>` | An explicit owner address for resolving public drive names without a wallet |
+
+### Password Options
+
+Commands that access private drives accept the drive password from one of three
+mutually exclusive sources:
+
+| Option | Description |
+|---|---|
+| `--password` | Prompts interactively; terminal echo is disabled (recommended for humans) |
+| `--password-file <path>` | Reads the first line (CR/LF trimmed) from a regular, non-symlink file owned by the current user with `0600` permissions |
+| `--password-stdin` | Reads the password from stdin (for pipes and secret managers) |
+
+An inline password value (`--password <pw>`) is rejected: command-line
+arguments are visible in process listings and shell history.
+
+### Non-interactive Examples (stdin and files)
+
+Both the drive password and the wallet mnemonic can be supplied without
+placing them on the command line. The first line is read; CR/LF are trimmed.
+Keep secret files owner-only (`0600`).
+
+```bash
+# Drive password from a file via stdin (file should be 0600)
+ar-drive list-drives --password-stdin < ~/.config/ar-drive/test-drive.pw
+
+# Drive password from a secret manager
+pass show ar-drive/test-drive | ar-drive drive-info "My Private Drive" \
+    --jwk wallet.json --password-stdin
+
+# Drive password via --password-file (regular, non-symlink, owner-only 0600)
+ar-drive drive-info "My Private Drive" --jwk wallet.json \
+    --password-file ~/.config/ar-drive/test-drive.pw
+
+# Mnemonic from a file via stdin (file should be 0600)
+ar-drive list-drives --mnemonic-stdin < ~/.config/ar-tools/mnemonic.txt
+
+# Mnemonic from a secret manager
+pass show ar-tools/mnemonic | ar-drive create-folder <drive-id> archive \
+    --mnemonic-stdin
+
+# Mnemonic via --mnemonic-file (regular, non-symlink, owner-only 0600)
+ar-drive create-drive "My New Drive" --mnemonic-file ~/.config/ar-tools/mnemonic.txt
+```
+
+Avoid `echo`/`printf` of secrets directly in an interactive shell, because the
+command ends up in the shell history; use a `0600` file, a pipe from your secret
+manager, or the interactive prompts (`--password`, `--mnemonic`).
+
+If a private drive needs both a wallet mnemonic and a password, avoid mixing
+`--password-stdin` with an interactive `--mnemonic` prompt: both read from
+stdin. Use `--jwk`/`--pem` with `--password-stdin`, or `--mnemonic-file` with
+`--password-stdin`/`--password-file`. (If both `--mnemonic-stdin` and
+`--password-stdin` are used, provide the mnemonic line first, then the
+password line.)
 
 A **public** drive needs no wallet at all, so you can read it without any
 wallet option. A **private** (encrypted) drive needs the owning wallet; if no
@@ -73,13 +129,13 @@ address with `--owner`.
 ar-drive list-drives
 
 # List drives including private ones (with password)
-ar-drive list-drives --password "drive-password"
+ar-drive list-drives --password
 
 # List drives of a wallet from a JWK file
 ar-drive list-drives --jwk wallet.json
 
 # List drives without a password (public drives are named, private are "(encrypted)")
-ar-drive list-drives --mnemonic "your mnemonic phrase"
+ar-drive list-drives --mnemonic
 
 # List the drives of an address without a wallet (public drives only)
 ar-drive list-drives --owner fOVzBRTBnyt4VrUUYadBH8yras_-jhgpmNgg-5b3vEw
@@ -98,92 +154,92 @@ ar-drive list-files 37d46929-9f13-4eaf-9037-c64ed2b63388
 ar-drive download 37d46929-9f13-4eaf-9037-c64ed2b63388 1.txt
 
 # Show a private drive's metadata (by UUID)
-ar-drive drive-info 0a8f3584-66d6-4f12-be10-95356efd0356 --password "pw"
+ar-drive drive-info 0a8f3584-66d6-4f12-be10-95356efd0356 --password
 
 # Show a drive's metadata (by name)
-ar-drive drive-info "My Drive" --password "pw"
+ar-drive drive-info "My Drive" --password
 
 # List the files and folders of a drive
-ar-drive list-files 0a8f3584-66d6-4f12-be10-95356efd0356 --password "pw"
+ar-drive list-files 0a8f3584-66d6-4f12-be10-95356efd0356 --password
 
 # Download a file's data to the file name
 ar-drive download 0a8f3584-66d6-4f12-be10-95356efd0356 \
-    7810287d-2ef4-4aa9-b616-2ee8a4650e37 --password "pw"
+    7810287d-2ef4-4aa9-b616-2ee8a4650e37 --password
 
 # Download a file's data by file name
 ar-drive download 0a8f3584-66d6-4f12-be10-95356efd0356 \
-    lorem.txt --password "pw"
+    lorem.txt --password
 
 # Download a file's data to a specific path
 ar-drive download 0a8f3584-66d6-4f12-be10-95356efd0356 \
-    7810287d-2ef4-4aa9-b616-2ee8a4650e37 --password "pw" --out /tmp/lorem.txt
+    7810287d-2ef4-4aa9-b616-2ee8a4650e37 --password --out /tmp/lorem.txt
 
 # Download a file's data to stdout (for piping/redirecting)
 ar-drive download 0a8f3584-66d6-4f12-be10-95356efd0356 \
-    lorem.txt --password "pw" --stdout | cat
+    lorem.txt --password --stdout | cat
 
 # Pipe a downloaded file into another command
 ar-drive download 0a8f3584-66d6-4f12-be10-95356efd0356 \
-    lorem.txt --password "pw" --stdout | wc -c
+    lorem.txt --password --stdout | wc -c
 
 # Redirect a downloaded file to a file via the shell
 ar-drive download 0a8f3584-66d6-4f12-be10-95356efd0356 \
-    lorem.txt --password "pw" --stdout > /tmp/lorem.txt
+    lorem.txt --password --stdout > /tmp/lorem.txt
 
 # Download a file's data to a demo file name
 ar-drive download 0a8f3584-66d6-4f12-be10-95356efd0356 \
-    7810287d-2ef4-4aa9-b616-2ee8a4650e37 --password "pw" --out lorem-demo.txt
+    7810287d-2ef4-4aa9-b616-2ee8a4650e37 --password --out lorem-demo.txt
 
 # Sync a drive's state to the default cache (~/.ar-tools/cache/<drive-id>.json)
-ar-drive sync 0a8f3584-66d6-4f12-be10-95356efd0356 --password "pw"
+ar-drive sync 0a8f3584-66d6-4f12-be10-95356efd0356 --password
 
 # Sync a drive's state to a custom cache path
-ar-drive sync 0a8f3584-66d6-4f12-be10-95356efd0356 --password "pw" \
+ar-drive sync 0a8f3584-66d6-4f12-be10-95356efd0356 --password \
     --cache /tmp/drive-cache.json
 
 # Create a new public drive
-ar-drive create-drive "My New Drive" --mnemonic "your mnemonic phrase"
+ar-drive create-drive "My New Drive" --mnemonic
 
 # Create a new private (encrypted) drive
 ar-drive create-drive "My Private Drive" --private \
-    --password "drive-password" --mnemonic "your mnemonic phrase"
+    --password --mnemonic
 
 # Create a top-level folder inside a drive
 ar-drive create-folder 0a8f3584-66d6-4f12-be10-95356efd0356 "My Folder" \
-    --password "pw" --mnemonic "your mnemonic phrase"
+    --password --mnemonic
 
 # Create a nested folder inside an existing folder
 ar-drive create-folder 0a8f3584-66d6-4f12-be10-95356efd0356 "Sub Folder" \
-    --parent <parent-folder-id> --password "pw" --mnemonic "your mnemonic phrase"
+    --parent <parent-folder-id> --password --mnemonic
 
 # Create a snapshot of a drive
 ar-drive create-snapshot 0a8f3584-66d6-4f12-be10-95356efd0356 \
-    --password "pw" --mnemonic "your mnemonic phrase"
+    --password --mnemonic
 
 # Upload a file to the drive root
 ar-drive upload 0a8f3584-66d6-4f12-be10-95356efd0356 /path/to/file.txt \
-    --password "pw" --mnemonic "your mnemonic phrase"
+    --password --mnemonic
 
 # Upload a file into a specific folder
 ar-drive upload 0a8f3584-66d6-4f12-be10-95356efd0356 /path/to/photo.jpg \
     --parent <folder-id> --content-type image/jpeg \
-    --password "pw" --mnemonic "your mnemonic phrase"
+    --password --mnemonic
 
 # Create a path manifest for a folder
 ar-drive create-manifest 0a8f3584-66d6-4f12-be10-95356efd0356 \
-    --folder <folder-id> --password "pw" --mnemonic "your mnemonic phrase"
+    --folder <folder-id> --password --mnemonic
 
 # Rename a file or folder (new revision, same entity id)
 ar-drive rename 0a8f3584-66d6-4f12-be10-95356efd0356 lorem.txt lorem-renamed.txt \
-    --password "pw" --mnemonic "your mnemonic phrase"
+    --password --mnemonic
 
 # Rename and move a folder in one step
 ar-drive rename 0a8f3584-66d6-4f12-be10-95356efd0356 "My Folder" "New Name" \
-    --parent <folder-id> --password "pw" --mnemonic "your mnemonic phrase"
+    --parent <folder-id> --password --mnemonic
 
 # Move a file or folder to another folder (name unchanged)
 ar-drive move 0a8f3584-66d6-4f12-be10-95356efd0356 "New Name" "My Folder" \
-    --password "pw" --mnemonic "your mnemonic phrase"
+    --password --mnemonic
 ```
 
 After a `sync`, subsequent `drive-info`, `list-files` and `download` calls for
@@ -217,18 +273,18 @@ Drives and files can be referenced either by their **UUID** or by their
 
 ```bash
 # Drive by UUID
-ar-drive drive-info 0a8f3584-66d6-4f12-be10-95356efd0356 --password "pw"
+ar-drive drive-info 0a8f3584-66d6-4f12-be10-95356efd0356 --password
 
 # Drive by name
-ar-drive drive-info "My Drive" --password "pw"
+ar-drive drive-info "My Drive" --password
 
 # File by UUID
 ar-drive download 0a8f3584-66d6-4f12-be10-95356efd0356 \
-    7810287d-2ef4-4aa9-b616-2ee8a4650e37 --password "pw"
+    7810287d-2ef4-4aa9-b616-2ee8a4650e37 --password
 
 # File by name
 ar-drive download 0a8f3584-66d6-4f12-be10-95356efd0356 \
-    lorem.txt --password "pw"
+    lorem.txt --password
 ```
 
 ## Creating drives (`create-drive`)
@@ -241,14 +297,14 @@ stores its metadata in plaintext; a **private** drive encrypts it with
 password (see [ArFS drive key derivation](library.md#arfs-drive-key-derivation)).
 
 ```
-ar-drive create-drive <name> [--private] [--password <pw>]
+ar-drive create-drive <name> [--private] [--password]
 ```
 
 | Option | Description |
 |---|---|
 | `<name>` | The drive name (also used as the root folder name) |
 | `--private` | Create a private (encrypted) drive |
-| `--password <pw>` | The drive password (required for private drives) |
+| `--password` | Prompts for the drive password (required for private drives); see [Password Options](#password-options) |
 
 `create-drive` always needs a wallet (to sign the DataItems), so a wallet
 source (`--mnemonic`/`--jwk`/`--pem`) or the default PEM file is required. On
@@ -271,7 +327,7 @@ A **private** drive's folder metadata is encrypted with **AES-256-GCM** under
 the drive key.
 
 ```
-ar-drive create-folder <drive-id> <name> [--parent <folder-id>] [--password <pw>]
+ar-drive create-folder <drive-id> <name> [--parent <folder-id>] [--password]
 ```
 
 | Option | Description |
@@ -279,7 +335,7 @@ ar-drive create-folder <drive-id> <name> [--parent <folder-id>] [--password <pw>
 | `<drive-id>` | The drive's UUID |
 | `<name>` | The folder name |
 | `--parent <folder-id>` | The parent folder's UUID; without it, the folder is created at the drive root |
-| `--password <pw>` | The drive password (required for private drives) |
+| `--password` | Prompts for the drive password (required for private drives); see [Password Options](#password-options) |
 
 `create-folder` always needs a wallet (to sign the DataItems). On success it
 prints the new `Folder-Id`:
@@ -300,13 +356,13 @@ snapshot JSON body (`txSnapshots` array with each transaction's `gqlNode` and
 private drives the metadata is base64url-encoded.
 
 ```
-ar-drive create-snapshot <drive-id> [--password <pw>]
+ar-drive create-snapshot <drive-id> [--password]
 ```
 
 | Option | Description |
 |---|---|
 | `<drive-id>` | The drive's UUID |
-| `--password <pw>` | The drive password (required for private drives) |
+| `--password` | Prompts for the drive password (required for private drives); see [Password Options](#password-options) |
 
 `create-snapshot` always needs a wallet (to sign the DataItems). On success it
 prints the new `Snapshot-Id`:
@@ -340,14 +396,14 @@ manifest is used purely to list a folder's contents. The manifest is uploaded
 to Turbo as an ANS-104 DataItem.
 
 ```
-ar-drive create-manifest <drive-id> [--folder <folder-id>] [--password <pw>]
+ar-drive create-manifest <drive-id> [--folder <folder-id>] [--password]
 ```
 
 | Option | Description |
 |---|---|
 | `<drive-id>` | The drive's UUID |
 | `--folder <folder-id>` | The folder whose files are listed; without it, the drive root is used |
-| `--password <pw>` | The drive password (required for private drives) |
+| `--password` | Prompts for the drive password (required for private drives); see [Password Options](#password-options) |
 
 `create-manifest` always needs a wallet (to sign the DataItem). On success it
 prints the manifest transaction id:
@@ -373,8 +429,8 @@ effect for later reads.
 > privacy measure; for private drives only the ciphertext is stored.
 
 ```
-ar-drive rename <drive-id|drive-name> <file-or-folder-id|name> <new-name> [--parent <folder-id>] [--password <pw>]
-ar-drive move <drive-id|drive-name> <file-or-folder-id|name> <folder-id|folder-name> [--password <pw>]
+ar-drive rename <drive-id|drive-name> <file-or-folder-id|name> <new-name> [--parent <folder-id>] [--password]
+ar-drive move <drive-id|drive-name> <file-or-folder-id|name> <folder-id|folder-name> [--password]
 ```
 
 | Option | Description |
@@ -384,7 +440,7 @@ ar-drive move <drive-id|drive-name> <file-or-folder-id|name> <folder-id|folder-n
 | `<new-name>` | The new name (must not contain `/`) |
 | `--parent <folder-id>` | For `rename`: optionally move the entity into this folder at the same time |
 | `<folder-id|folder-name>` | For `move`: the destination folder (UUID or unique name) |
-| `--password <pw>` | The drive password (required for private drives) |
+| `--password` | Prompts for the drive password (required for private drives); see [Password Options](#password-options) |
 
 Both commands always need a wallet (to sign the new metadata DataItem). The
 entity id stays the same. Existing names in the destination folder are
@@ -407,7 +463,7 @@ transaction id) as a **metadata transaction**. For a private drive both are
 encrypted with the file key derived from the drive key and the file id.
 
 ```
-ar-drive upload <drive-id> <path> [--parent <folder-id>] [--content-type <type>] [--file-id <id>] [--password <pw>]
+ar-drive upload <drive-id> <path> [--parent <folder-id>] [--content-type <type>] [--file-id <id>] [--password]
 ```
 
 | Option | Description |
@@ -417,7 +473,7 @@ ar-drive upload <drive-id> <path> [--parent <folder-id>] [--content-type <type>]
 | `--parent <folder-id>` | The parent folder's UUID; without it, the file is uploaded to the drive root |
 | `--content-type <type>` | The file's MIME type; inferred from the file extension if omitted |
 | `--file-id <id>` | An existing File-Id to **update** in place (new revision with the same File-Id); without it, a new file is created |
-| `--password <pw>` | The drive password (required for private drives) |
+| `--password` | Prompts for the drive password (required for private drives); see [Password Options](#password-options) |
 
 `upload` always needs a wallet (to sign the DataItems). On success it prints
 the `File-Id`:
@@ -447,7 +503,7 @@ It creates a folder for each subdirectory and uploads each file, preserving
 the directory structure.
 
 ```
-ar-drive upload-folder <drive-id> <path> [--parent <folder-id>] [--password <pw>]
+ar-drive upload-folder <drive-id> <path> [--parent <folder-id>] [--password]
 ```
 
 | Option | Description |
@@ -455,7 +511,7 @@ ar-drive upload-folder <drive-id> <path> [--parent <folder-id>] [--password <pw>
 | `<drive-id>` | The drive's UUID |
 | `<path>` | The local directory to upload |
 | `--parent <folder-id>` | The parent folder's UUID; without it, the folder is uploaded to the drive root |
-| `--password <pw>` | The drive password (required for private drives) |
+| `--password` | Prompts for the drive password (required for private drives); see [Password Options](#password-options) |
 
 `upload-folder` always needs a wallet (to sign the DataItems). On success it
 prints the id of the created top-level folder:

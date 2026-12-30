@@ -14,7 +14,7 @@ ar-fuse <command> [options]
 
 | Command | Description |
 |---|---|
-| `mount <drive-id\|drive-name> <mountpoint> [--password <pw>] [--buffer <dir>]` | Mounts an ArFS drive as a FUSE filesystem |
+| `mount <drive-id\|drive-name> <mountpoint> [--password] [--buffer <dir>]` | Mounts an ArFS drive as a FUSE filesystem |
 | `help` | Shows the help |
 | `version` | Shows the version |
 
@@ -22,10 +22,57 @@ ar-fuse <command> [options]
 
 | Option | Description |
 |---|---|
-| `--mnemonic ["<phrase>"]` | Loads the wallet from a BIP-39 phrase; without a phrase, prompts interactively |
+| `--mnemonic` | Prompts for a BIP-39 phrase with terminal echo disabled |
+| `--mnemonic-file <path>` | Loads the wallet from the first line of a mnemonic file (must be owner-only, `0600`) |
+| `--mnemonic-stdin` | Reads the mnemonic phrase from stdin |
 | `--jwk <path>` | Loads the wallet from a JWK file |
 | `--pem <path>` | Loads the wallet from a PEM file |
 | `--gateway <host[:port]>` | Custom Arweave gateway (default: `turbo-gateway.com:443`) |
+
+### Password Options
+
+The drive password can be given as `--password` (prompts with terminal echo
+disabled), `--password-file <path>` (owner-only `0600` regular file; first line
+is read) or `--password-stdin` (pipe/secret manager). The sources are mutually
+exclusive. An inline password value (`--password <pw>`) is rejected because
+command-line arguments are visible in process listings and shell history.
+
+### Non-interactive Examples (stdin and files)
+
+The first line is read from stdin/files; CR/LF are trimmed. Keep secret files
+owner-only (`0600`).
+
+```bash
+# Private drive: password from a file via stdin
+ar-fuse mount "My Private Drive" /mnt/ardrive --jwk wallet.json \
+    --password-stdin < ~/.config/ar-drive/test-drive.pw
+
+# Private drive: password from a secret manager
+pass show ar-drive/test-drive | ar-fuse mount "My Private Drive" /mnt/ardrive \
+    --jwk wallet.json --password-stdin
+
+# Private drive: password via --password-file (owner-only 0600 regular file)
+ar-fuse mount "My Private Drive" /mnt/ardrive --jwk wallet.json \
+    --password-file ~/.config/ar-drive/test-drive.pw
+
+# Wallet mnemonic from a file via stdin (e.g. public drive by name)
+ar-fuse mount "My Public Drive" /mnt/ardrive --mnemonic-stdin \
+    < ~/.config/ar-tools/mnemonic.txt
+
+# Wallet mnemonic from a file directly (owner-only 0600 regular file)
+ar-fuse mount "My Public Drive" /mnt/ardrive \
+    --mnemonic-file ~/.config/ar-tools/mnemonic.txt
+
+# Wallet mnemonic from a secret manager
+pass show ar-tools/mnemonic | ar-fuse mount "My Public Drive" /mnt/ardrive \
+    --mnemonic-stdin
+```
+
+Avoid `echo`/`printf` of secrets directly in an interactive shell, because the
+command ends up in the shell history. Do not combine an interactive
+`--mnemonic` prompt with `--password-stdin` (both read stdin); use
+`--jwk`/`--pem` or `--mnemonic-file` with `--password-stdin`, or supply the
+mnemonic line first and the password line second when using both stdin options.
 
 Unlike `ar-drive`/`ar-wallet`, `ar-fuse` does **not** fall back to the default
 PEM file. A **public** drive needs no wallet at all, so you can mount it
@@ -40,10 +87,10 @@ ar-fuse mount 37d46929-9f13-4eaf-9037-c64ed2b63388 /mnt/ardrive
 
 # Mount a private drive (wallet + password)
 ar-fuse mount 0a8f3584-66d6-4f12-be10-95356efd0356 /mnt/ardrive \
-    --jwk wallet.json --password "pw"
+    --jwk wallet.json --password
 
 # Mount a private drive by name with a custom buffer directory
-ar-fuse mount "My Drive" /mnt/ardrive --jwk wallet.json --password "pw" \
+ar-fuse mount "My Drive" /mnt/ardrive --jwk wallet.json --password \
     --buffer /tmp/ardrive-cache
 
 # Browse the mounted drive

@@ -64,8 +64,10 @@ void printUsage(const char *prog) {
             << "  help            show this help\n"
             << "  version         show the version\n\n"
             << "Global options (select the wallet source):\n"
-            << "  --mnemonic [\"<phrase>\"]  load wallet from a BIP-39 mnemonic "
-               "phrase; without a phrase, prompt for it\n"
+            << "  --mnemonic              prompt for a BIP-39 mnemonic phrase "
+               "(echo disabled)\n"
+            << "  --mnemonic-file <path>  load wallet from a mnemonic file\n"
+            << "  --mnemonic-stdin        read the mnemonic from stdin\n"
             << "  --jwk <path>            load wallet from a JWK file\n"
             << "  --pem <path>            load wallet from a PEM file (overrides "
                "the default)\n"
@@ -82,63 +84,79 @@ void printUsage(const char *prog) {
  */
 void printCommandUsage(const char *prog, const std::string &command) {
   if (command == "list-drives") {
-    std::cerr << "Usage: " << prog << " list-drives [--password <pw>] "
+    std::cerr << "Usage: " << prog << " list-drives [--password] "
                  "[global options]\n"
               << "Lists the ArFS drives owned by the wallet.\n"
-              << "  --password <pw>  password for deriving the drive key; "
-                 "without a value, prompts interactively\n";
+              << "  --password       prompt for the drive password (echo "
+                 "disabled)\n"
+              << "  --password-file <path>  read the password from a file\n"
+              << "  --password-stdin        read the password from stdin\n";
   } else if (command == "drive-info") {
     std::cerr << "Usage: " << prog << " drive-info <drive-id|drive-name> "
-                 "[--password <pw>] [global options]\n"
+                 "[--password] [global options]\n"
               << "Shows a drive's metadata.\n"
               << "  <drive-id|drive-name>  the drive's UUID or name\n"
-              << "  --password <pw>  password for private drives; without a "
-                 "value, prompts interactively\n";
+              << "  --password       prompt for the drive password (echo "
+                 "disabled)\n"
+              << "  --password-file <path>  read the password from a file\n"
+              << "  --password-stdin        read the password from stdin\n";
   } else if (command == "list-files") {
     std::cerr << "Usage: " << prog << " list-files <drive-id|drive-name> "
-                 "[--password <pw>] [global options]\n"
+                 "[--password] [global options]\n"
               << "Lists the files and folders of a drive.\n"
               << "  <drive-id|drive-name>  the drive's UUID or name\n"
-              << "  --password <pw>  password for private drives; without a "
-                 "value, prompts interactively\n";
+              << "  --password       prompt for the drive password (echo "
+                 "disabled)\n"
+              << "  --password-file <path>  read the password from a file\n"
+              << "  --password-stdin        read the password from stdin\n";
   } else if (command == "download") {
     std::cerr << "Usage: " << prog << " download <drive-id|drive-name> "
-                 "<file-id|file-name> [--password <pw>] [--out <path>|--stdout] "
+                 "<file-id|file-name> [--password] [--out <path>|--stdout] "
                  "[global options]\n"
               << "Downloads a file's data.\n"
               << "  <drive-id|drive-name>  the drive's UUID or name\n"
               << "  <file-id|file-name>    the file's UUID or name\n"
-              << "  --password <pw>  password for private drives; without a "
-                 "value, prompts interactively\n"
+              << "  --password       prompt for the drive password (echo "
+                 "disabled)\n"
+              << "  --password-file <path>  read the password from a file\n"
+              << "  --password-stdin        read the password from stdin\n"
               << "  --out <path>     output file path (default: the file name)\n"
               << "  --stdout         write the data to stdout (for piping); "
                  "mutually exclusive with --out\n";
   } else if (command == "sync") {
     std::cerr << "Usage: " << prog << " sync <drive-id|drive-name> "
-                 "[--password <pw>] [--cache <path>] [global options]\n"
+                 "[--password] [--cache <path>] [global options]\n"
               << "Syncs a drive's state to a local cache.\n"
               << "  <drive-id|drive-name>  the drive's UUID or name\n"
-              << "  --password <pw>  password for private drives; without a "
-                 "value, prompts interactively\n"
+              << "  --password       prompt for the drive password (echo "
+                 "disabled)\n"
+              << "  --password-file <path>  read the password from a file\n"
+              << "  --password-stdin        read the password from stdin\n"
               << "  --cache <path>   cache file path (default: "
                  "~/.ar-tools/cache/<drive-id>.json)\n";
   } else if (command == "rename") {
     std::cerr << "Usage: " << prog
               << " rename <drive-id|drive-name> <file-or-folder-id|name> "
-                 "<new-name> [--parent <folder-id>] [--password <pw>] "
+                 "<new-name> [--parent <folder-id>] [--password] "
                  "[global options]\n"
               << "Renames a file or folder via a new ArFS revision (same "
                  "entity id).\n"
               << "  --parent <folder-id>  optionally move it into another "
                  "folder\n"
-              << "  --password <pw>       password for private drives\n";
+              << "  --password       prompt for the drive password (echo "
+                 "disabled)\n"
+              << "  --password-file <path>  read the password from a file\n"
+              << "  --password-stdin        read the password from stdin\n";
   } else if (command == "move") {
     std::cerr << "Usage: " << prog
               << " move <drive-id|drive-name> <file-or-folder-id|name> "
-                 "<folder-id|folder-name> [--password <pw>] [global options]\n"
+                 "<folder-id|folder-name> [--password] [global options]\n"
               << "Moves a file or folder to another folder via a new ArFS "
                  "revision.\n"
-              << "  --password <pw>  password for private drives\n";
+              << "  --password       prompt for the drive password (echo "
+                 "disabled)\n"
+              << "  --password-file <path>  read the password from a file\n"
+              << "  --password-stdin        read the password from stdin\n";
   } else {
     printUsage(prog);
   }
@@ -180,12 +198,12 @@ std::string displayDriveName(const artools::arfs::DriveEntity &d) {
 /**
  * @brief Registers the shared drive options on an Options parser.
  *
- * Adds --password (optional value: prompts interactively when omitted),
- * --gateway, optionally --owner, and the global wallet-source options so the
- * command parser tolerates them.
+ * Adds --password (flag: prompts interactively), --password-file,
+ * --password-stdin, --gateway, optionally --owner, and the global
+ * wallet-source options so the command parser tolerates them.
  */
 void addDriveCommonOptions(artools::cli::Options &opts, bool withOwner) {
-  opts.addOptionalValue("--password", "a password");
+  artools::cli::addPasswordOptions(opts);
   opts.addValue("--gateway");
   if (withOwner) opts.addValue("--owner", "an address");
   artools::cli::addWalletSourceOptions(opts);
@@ -209,8 +227,8 @@ int cmdListDrives(const artools::wallet::WalletInstance_t &wallet, char **argv,
   addDriveCommonOptions(opts, /*withOwner=*/true);
   opts.parse(argv, argc, start);
 
-  std::string password =
-      opts.valueOrPrompt("--password", "Enter drive password: ");
+  auto password =
+      artools::cli::readPasswordOption(opts, "Enter drive password: ");
   std::string gateway = opts.value("--gateway");
   std::string owner = opts.value("--owner");
 
@@ -410,8 +428,8 @@ int cmdDriveInfo(const artools::wallet::WalletInstance_t &wallet, char **argv,
   artools::cli::Options opts;
   addDriveCommonOptions(opts, /*withOwner=*/true);
   opts.parse(argv, argc, start);
-  std::string password =
-      opts.valueOrPrompt("--password", "Enter drive password: ");
+  auto password =
+      artools::cli::readPasswordOption(opts, "Enter drive password: ");
   std::string gateway = opts.value("--gateway");
   std::string owner = opts.value("--owner");
 
@@ -494,8 +512,8 @@ int cmdListFiles(const artools::wallet::WalletInstance_t &wallet, char **argv,
   artools::cli::Options opts;
   addDriveCommonOptions(opts, /*withOwner=*/true);
   opts.parse(argv, argc, start);
-  std::string password =
-      opts.valueOrPrompt("--password", "Enter drive password: ");
+  auto password =
+      artools::cli::readPasswordOption(opts, "Enter drive password: ");
   std::string gateway = opts.value("--gateway");
   std::string owner = opts.value("--owner");
 
@@ -538,8 +556,8 @@ int cmdDownload(const artools::wallet::WalletInstance_t &wallet, char **argv,
   opts.addFlag("--stdout");
   opts.parse(argv, argc, start);
 
-  std::string password =
-      opts.valueOrPrompt("--password", "Enter drive password: ");
+  auto password =
+      artools::cli::readPasswordOption(opts, "Enter drive password: ");
   std::string gateway = opts.value("--gateway");
   std::string owner = opts.value("--owner");
   std::string outPath = opts.value("--out");
@@ -657,8 +675,8 @@ int cmdSync(const artools::wallet::WalletInstance_t &wallet, char **argv,
   opts.addValue("--cache", "a path");
   opts.parse(argv, argc, start);
 
-  std::string password =
-      opts.valueOrPrompt("--password", "Enter drive password: ");
+  auto password =
+      artools::cli::readPasswordOption(opts, "Enter drive password: ");
   std::string gateway = opts.value("--gateway");
   std::string owner = opts.value("--owner");
   std::string cachePath = opts.value("--cache");
@@ -718,14 +736,14 @@ int cmdCreateDrive(const artools::wallet::WalletInstance_t &wallet, char **argv,
 
   artools::cli::Options opts;
   opts.addFlag("--private");
-  opts.addOptionalValue("--password", "a password");
+  artools::cli::addPasswordOptions(opts);
   opts.addValue("--gateway");
   artools::cli::addWalletSourceOptions(opts);
   opts.parse(argv, argc, start);
 
   bool isPrivate = opts.has("--private");
-  std::string password =
-      opts.valueOrPrompt("--password", "Enter drive password: ");
+  auto password =
+      artools::cli::readPasswordOption(opts, "Enter drive password: ");
   std::string gateway = opts.value("--gateway");
 
   // create-drive always needs a wallet (to sign the DataItems).
@@ -767,14 +785,14 @@ int cmdCreateFolder(const artools::wallet::WalletInstance_t &wallet,
 
   artools::cli::Options opts;
   opts.addValue("--parent", "a folder id");
-  opts.addOptionalValue("--password", "a password");
+  artools::cli::addPasswordOptions(opts);
   opts.addValue("--gateway");
   artools::cli::addWalletSourceOptions(opts);
   opts.parse(argv, argc, start);
 
   std::string parentFolderId = opts.value("--parent");
-  std::string password =
-      opts.valueOrPrompt("--password", "Enter drive password: ");
+  auto password =
+      artools::cli::readPasswordOption(opts, "Enter drive password: ");
   std::string gateway = opts.value("--gateway");
 
   // create-folder always needs a wallet (to sign the DataItems).
@@ -817,13 +835,13 @@ int cmdCreateSnapshot(const artools::wallet::WalletInstance_t &wallet,
   std::string driveId = argv[start++];
 
   artools::cli::Options opts;
-  opts.addOptionalValue("--password", "a password");
+  artools::cli::addPasswordOptions(opts);
   opts.addValue("--gateway");
   artools::cli::addWalletSourceOptions(opts);
   opts.parse(argv, argc, start);
 
-  std::string password =
-      opts.valueOrPrompt("--password", "Enter drive password: ");
+  auto password =
+      artools::cli::readPasswordOption(opts, "Enter drive password: ");
   std::string gateway = opts.value("--gateway");
 
   // create-snapshot always needs a wallet (to sign the DataItems).
@@ -867,14 +885,14 @@ int cmdCreateManifest(const artools::wallet::WalletInstance_t &wallet,
 
   artools::cli::Options opts;
   opts.addValue("--folder", "a folder id");
-  opts.addOptionalValue("--password", "a password");
+  artools::cli::addPasswordOptions(opts);
   opts.addValue("--gateway");
   artools::cli::addWalletSourceOptions(opts);
   opts.parse(argv, argc, start);
 
   std::string folderId = opts.value("--folder");
-  std::string password =
-      opts.valueOrPrompt("--password", "Enter drive password: ");
+  auto password =
+      artools::cli::readPasswordOption(opts, "Enter drive password: ");
   std::string gateway = opts.value("--gateway");
 
   // create-manifest always needs a wallet (to sign the DataItems).
@@ -923,7 +941,7 @@ int cmdUpload(const artools::wallet::WalletInstance_t &wallet, char **argv,
   opts.addValue("--parent", "a folder id");
   opts.addValue("--file-id", "a file id");
   opts.addValue("--content-type", "a value");
-  opts.addOptionalValue("--password", "a password");
+  artools::cli::addPasswordOptions(opts);
   opts.addValue("--gateway");
   artools::cli::addWalletSourceOptions(opts);
   opts.parse(argv, argc, start);
@@ -931,8 +949,8 @@ int cmdUpload(const artools::wallet::WalletInstance_t &wallet, char **argv,
   std::string parentFolderId = opts.value("--parent");
   std::string updateFileId = opts.value("--file-id");
   std::string contentType = opts.value("--content-type");
-  std::string password =
-      opts.valueOrPrompt("--password", "Enter drive password: ");
+  auto password =
+      artools::cli::readPasswordOption(opts, "Enter drive password: ");
   std::string gateway = opts.value("--gateway");
 
   // upload always needs a wallet (to sign the DataItems).
@@ -993,14 +1011,14 @@ int cmdUploadFolder(const artools::wallet::WalletInstance_t &wallet,
 
   artools::cli::Options opts;
   opts.addValue("--parent", "a folder id");
-  opts.addOptionalValue("--password", "a password");
+  artools::cli::addPasswordOptions(opts);
   opts.addValue("--gateway");
   artools::cli::addWalletSourceOptions(opts);
   opts.parse(argv, argc, start);
 
   std::string parentFolderId = opts.value("--parent");
-  std::string password =
-      opts.valueOrPrompt("--password", "Enter drive password: ");
+  auto password =
+      artools::cli::readPasswordOption(opts, "Enter drive password: ");
   std::string gateway = opts.value("--gateway");
 
   // upload-folder always needs a wallet (to sign the DataItems).
@@ -1197,14 +1215,14 @@ int cmdRename(const artools::wallet::WalletInstance_t &wallet, char **argv,
 
   artools::cli::Options opts;
   opts.addValue("--parent", "a folder id");
-  opts.addOptionalValue("--password", "a password");
+  artools::cli::addPasswordOptions(opts);
   opts.addValue("--gateway");
   artools::cli::addWalletSourceOptions(opts);
   opts.parse(argv, argc, start);
 
   std::string requestedParent = opts.value("--parent");
-  std::string password =
-      opts.valueOrPrompt("--password", "Enter drive password: ");
+  auto password =
+      artools::cli::readPasswordOption(opts, "Enter drive password: ");
   std::string gateway = opts.value("--gateway");
 
   std::string driveId =
@@ -1281,13 +1299,13 @@ int cmdMove(const artools::wallet::WalletInstance_t &wallet, char **argv,
   std::string targetArg = argv[start++];
 
   artools::cli::Options opts;
-  opts.addOptionalValue("--password", "a password");
+  artools::cli::addPasswordOptions(opts);
   opts.addValue("--gateway");
   artools::cli::addWalletSourceOptions(opts);
   opts.parse(argv, argc, start);
 
-  std::string password =
-      opts.valueOrPrompt("--password", "Enter drive password: ");
+  auto password =
+      artools::cli::readPasswordOption(opts, "Enter drive password: ");
   std::string gateway = opts.value("--gateway");
 
   std::string driveId =
@@ -1371,7 +1389,10 @@ int main(int argc, char **argv) {
     loadOpts.fallbackToDefaultPem = true;
     loadOpts.allowPositionals = true;
     loadOpts.extraOptions = {
-        {"--password", artools::cli::Options::Value::Optional, "a password"},
+        {"--password", artools::cli::Options::Value::None},
+        {"--password-file", artools::cli::Options::Value::Required,
+         "a file path"},
+        {"--password-stdin", artools::cli::Options::Value::None},
         {"--gateway", artools::cli::Options::Value::Required, "a value"},
         {"--owner", artools::cli::Options::Value::Required, "an address"},
         {"--parent", artools::cli::Options::Value::Required, "a folder id"},

@@ -29,7 +29,9 @@ namespace artools {
 namespace cli {
 
 void addWalletSourceOptions(Options &options) {
-  options.addOptionalValue("--mnemonic", "a mnemonic phrase");
+  options.addFlag("--mnemonic");
+  options.addValue("--mnemonic-file", "a file path");
+  options.addFlag("--mnemonic-stdin");
   options.addValue("--jwk", "a file path");
   options.addValue("--pem", "a file path");
 }
@@ -44,16 +46,31 @@ loadWalletResult(char **argv, int argc, int start,
     opts.allowPositionals(options.allowPositionals);
     opts.parse(argv, argc, start, "unknown global option");
 
+    const int mnemonicSources =
+        static_cast<int>(opts.has("--mnemonic")) +
+        static_cast<int>(opts.has("--mnemonic-file")) +
+        static_cast<int>(opts.has("--mnemonic-stdin"));
+    if (mnemonicSources > 1)
+      return makeError(
+          ErrorCode::InvalidArgument,
+          "choose only one of --mnemonic, --mnemonic-file, --mnemonic-stdin");
+
     artools::wallet::WalletInstance_t wallet;
 
     // Apply source options in order so the last one wins (as before).
     for (const auto &name : opts.order()) {
-      if (name == "--mnemonic") {
-        std::string phrase = opts.hasValue("--mnemonic")
-                                 ? opts.value("--mnemonic")
-                                 : promptSecret("Enter mnemonic phrase: ");
+      if (name == "--mnemonic" || name == "--mnemonic-file" ||
+          name == "--mnemonic-stdin") {
+        SecretString phrase;
+        if (name == "--mnemonic") {
+          phrase = promptSecret("Enter mnemonic phrase: ");
+        } else if (name == "--mnemonic-file") {
+          phrase = readSecretFile(opts.value("--mnemonic-file"));
+        } else {
+          phrase = readSecretStdin();
+        }
         artools::crypto::BIP39 bip39;
-        if (!bip39.initFromMnemonicString(phrase))
+        if (!bip39.initFromMnemonicString(phrase.str()))
           return makeError(ErrorCode::InvalidArgument,
                            "Invalid mnemonic phrase");
         wallet = artools::wallet::create(artools::crypto::JWK(bip39));

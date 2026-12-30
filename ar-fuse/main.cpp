@@ -72,8 +72,8 @@ struct FuseContext {
   artools::arfs::DriveState state;
   // The drive id (UUID).
   std::string driveId;
-  // The drive password (for private drives).
-  std::string password;
+  // The drive password (for private drives); wiped on destruction.
+  artools::cli::SecretString password;
   // The drive's signature type and key derivation (for fetchFileData).
   std::string signatureType;
   std::string driveKeyDerivation;
@@ -773,14 +773,16 @@ fuse_operations makeOperations() {
 void printUsage(const char *prog) {
   std::cerr << "Usage: " << prog << " <command> [options]\n\n"
             << "Commands:\n"
-            << "  mount <drive-id|drive-name> <mountpoint> [--password <pw>] "
-               "[--buffer <dir>]\n"
+            << "  mount <drive-id|drive-name> <mountpoint> [--password|"
+               "--password-file <path>|--password-stdin] [--buffer <dir>]\n"
             << "        mount an ArFS drive as a FUSE filesystem\n"
             << "  help            show this help\n"
             << "  version         show the version\n\n"
             << "Global options (select the wallet source):\n"
-            << "  --mnemonic [\"<phrase>\"]  load wallet from a BIP-39 mnemonic "
-               "phrase; without a phrase, prompt for it\n"
+            << "  --mnemonic              prompt for a BIP-39 mnemonic phrase "
+               "(echo disabled)\n"
+            << "  --mnemonic-file <path>  load wallet from a mnemonic file\n"
+            << "  --mnemonic-stdin        read the mnemonic from stdin\n"
             << "  --jwk <path>            load wallet from a JWK file\n"
             << "  --pem <path>            load wallet from a PEM file (overrides "
                "the default)\n"
@@ -799,14 +801,14 @@ int cmdMount(const artools::wallet::WalletInstance_t &wallet, char **argv,
   std::string mountpoint = argv[start++];
 
   artools::cli::Options opts;
-  opts.addOptionalValue("--password", "a password");
+  artools::cli::addPasswordOptions(opts);
   opts.addValue("--gateway");
   opts.addValue("--buffer", "a path");
   artools::cli::addWalletSourceOptions(opts);
   opts.parse(argv, argc, start);
 
-  std::string password =
-      opts.valueOrPrompt("--password", "Enter drive password: ");
+  auto password =
+      artools::cli::readPasswordOption(opts, "Enter drive password: ");
   std::string gateway = opts.value("--gateway");
   std::string bufferDir = opts.value("--buffer");
 
@@ -864,7 +866,7 @@ int cmdMount(const artools::wallet::WalletInstance_t &wallet, char **argv,
   auto c = std::make_unique<FuseContext>();
   c->state = std::move(state);
   c->driveId = driveId;
-  c->password = password;
+  c->password = std::move(password);
   c->signatureType = c->state.drive.signatureType;
   c->driveKeyDerivation = c->state.drive.driveKeyDerivation;
   // The owning wallet is kept for creating folders (mkdir).
@@ -939,7 +941,10 @@ int main(int argc, char **argv) {
     loadOpts.fallbackToDefaultPem = false;
     loadOpts.allowPositionals = true;
     loadOpts.extraOptions = {
-        {"--password", artools::cli::Options::Value::Optional, "a password"},
+        {"--password", artools::cli::Options::Value::None},
+        {"--password-file", artools::cli::Options::Value::Required,
+         "a file path"},
+        {"--password-stdin", artools::cli::Options::Value::None},
         {"--gateway", artools::cli::Options::Value::Required, "a value"},
         {"--buffer", artools::cli::Options::Value::Required, "a path"},
     };

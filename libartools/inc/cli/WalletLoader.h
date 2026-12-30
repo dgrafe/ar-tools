@@ -48,8 +48,9 @@ struct WalletLoadOptions {
 /**
  * @brief Loads a wallet from the global wallet-source options.
  *
- * Recognizes --mnemonic (optional value; prompts with echo disabled when no
- * phrase is given), --jwk <path> and --pem <path>. Last source option wins.
+ * Recognizes --mnemonic (flag; prompts with echo disabled),
+ * --mnemonic-file <path>, --mnemonic-stdin, --jwk <path> and --pem <path>.
+ * Last source option wins; mnemonic sources are mutually exclusive.
  * If no source option is given and fallbackToDefaultPem is set, the default
  * PEM file (~/.ar-tools/wallet.pem) is loaded.
  *

@@ -19,7 +19,6 @@
 
 #include <stdexcept>
 
-#include "cli/Secret.h"
 
 namespace artools {
 namespace cli {
@@ -94,13 +93,6 @@ std::string Options::value(const std::string &name,
                            const std::string &fallback) const {
   auto it = _values.find(name);
   return it == _values.end() ? fallback : it->second;
-}
-
-std::string Options::valueOrPrompt(const std::string &name,
-                                   const std::string &prompt) const {
-  if (hasValue(name)) return value(name);
-  if (has(name)) return promptSecret(prompt);
-  return "";
 }
 
 } // namespace cli
