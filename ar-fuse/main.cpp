@@ -190,11 +190,28 @@ int cmdMount(const artools::wallet::WalletInstance_t &wallet, char **argv,
     fuse_opt_free_args(&args);
     throw std::runtime_error("fuse_mount failed");
   }
+  struct fuse_session *session = fuse_get_session(fuse);
+  if (!session) {
+    fuse_unmount(fuse);
+    fuse_destroy(fuse);
+    fuse_opt_free_args(&args);
+    throw std::runtime_error("fuse_get_session failed");
+  }
+  if (fuse_set_signal_handlers(session) != 0) {
+    fuse_unmount(fuse);
+    fuse_destroy(fuse);
+    fuse_opt_free_args(&args);
+    throw std::runtime_error("fuse_set_signal_handlers failed");
+  }
   ret = fuse_loop(fuse);
+  fuse_remove_signal_handlers(session);
   fuse_unmount(fuse);
   fuse_destroy(fuse);
   fuse_opt_free_args(&args);
-  return ret;
+  // libfuse reports a terminating signal as a positive return value;
+  // after the clean unmount above, treat it as a normal shutdown.
+  if (ret > 0) return artools::cli::kExitSuccess;
+  return ret < 0 ? artools::cli::kExitError : ret;
 }
 
 } // namespace

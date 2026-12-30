@@ -109,7 +109,7 @@ cp /path/to/file.txt /mnt/ardrive/testdrive/file.txt
 # Upload a file into a specific folder
 cp /path/to/photo.jpg /mnt/ardrive/testdrive/ExistingFolder/photo.jpg
 
-# Unmount when done
+# Unmount when done (Ctrl-C also stops ar-fuse and unmounts cleanly)
 fusermount3 -u /mnt/ardrive
 ```
 
