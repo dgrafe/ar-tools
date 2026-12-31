@@ -35,36 +35,22 @@ ClaimPayment::ClaimPayment(const std::string &token,
                            const std::string &host,
                            const std::string &port) {
   // Build the JSON body and the HTTP POST request for the claim.
-  std::string body = buildClaimBody(transactionId);
-  std::string request =
-      "POST /v1/account/balance/" + token + " HTTP/1.1\r\n"
-      "Host: " + host + "\r\n"
-      "User-Agent: ar-tools/" ARTOOLS_VERSION "\r\n"
-      "Accept: application/json\r\n"
-      "Content-Type: application/json\r\n"
-      "Content-Length: " + std::to_string(body.size()) + "\r\n"
-      "Connection: close\r\n"
-      "\r\n" +
-      body;
+  artools::transport::TLSClient::HttpRequest request;
+  request.method = "POST";
+  request.host = host;
+  request.path = "/v1/account/balance/" + token;
+  request.contentType = "application/json";
+  request.body = buildClaimBody(transactionId);
 
-  // Send the request over TLS and read the full response.
   artools::transport::TLSClient client(host, port);
-  BinaryContainer_t reqBin(request.begin(), request.end());
-  client.write(reqBin);
-
-  BinaryContainer_t response;
-  client.read(response);
+  const auto response = client.exchange(request);
 
   // The claim may return 200 (credited) or 202 (pending); both are accepted.
-  const int status =
-      artools::transport::TLSClient::getHttpStatusCode(response);
-  if (status != 200 && status != 202)
+  if (response.status != 200 && response.status != 202)
     artools::transport::TLSClient::ensureHttpSuccess(response, "ClaimPayment");
 
   _accepted = true;
-  std::string payload =
-      artools::transport::TLSClient::extractPayload(response);
-  _message = parseMessage(payload);
+  _message = parseMessage(response.body);
 }
 
 std::string ClaimPayment::buildClaimBody(const std::string &transactionId) {

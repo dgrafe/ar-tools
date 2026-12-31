@@ -20,7 +20,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 # --- Dependencies -----------------------------------------------------------
-find_package(OpenSSL REQUIRED)
+find_package(OpenSSL 3.0 REQUIRED)
 find_package(GTest REQUIRED)
 
 # Argon2 for the ArFS argon2id-v1 drive key derivation (#18). Prefer a system

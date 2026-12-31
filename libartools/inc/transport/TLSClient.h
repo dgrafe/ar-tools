@@ -17,9 +17,13 @@
 
 #pragma once
 
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace artools {
@@ -28,25 +32,73 @@ class TLSClient {
 
 public:
   using BinaryContainer_t = std::vector<std::uint8_t>;
-  static const auto SSL_RECORD_SIZE = 16384;
+  static constexpr std::size_t SSL_RECORD_SIZE = 16384;
+  static constexpr std::size_t kMaxResponseBytes = 256u * 1024u * 1024u;
+
+  struct HttpHeader {
+    std::string name;
+    std::string value;
+  };
+
+  struct HttpRequest {
+    std::string method = "GET";
+    std::string host;
+    std::string path = "/";
+    std::string body;
+    std::string contentType;
+    std::string accept = "application/json";
+    std::vector<std::pair<std::string, std::string>> headers;
+  };
+
+  struct HttpResponse {
+    int status = 0;
+    std::vector<HttpHeader> headers;
+    std::string body;
+
+    std::string header(const std::string &name) const;
+    bool ok() const { return status >= 200 && status <= 299; }
+  };
+
+  struct HttpStreamResult {
+    int status = 0;
+    std::vector<HttpHeader> headers;
+    std::size_t bodyBytes = 0;
+  };
+
+  using BodySink =
+      std::function<void(const std::uint8_t *data, std::size_t size)>;
 
   TLSClient() = delete;
-  TLSClient(TLSClient &) = delete;
+  TLSClient(const TLSClient &) = delete;
   TLSClient(TLSClient &&) = delete;
   ~TLSClient();
 
-  TLSClient(const std::string address, const std::string port);
+  TLSClient(const std::string address, const std::string port,
+            std::chrono::milliseconds totalTimeout = std::chrono::minutes(5));
   TLSClient(const std::string address) : TLSClient(address, "443") {}
 
-  std::uint32_t write(const BinaryContainer_t &data);
-  std::uint32_t read(BinaryContainer_t &data);
+  std::size_t write(const BinaryContainer_t &data);
+  std::size_t read(BinaryContainer_t &data,
+                   std::size_t maxBytes = kMaxResponseBytes);
+
+  /// Builds a complete HTTP/1.1 request from a structured request.
+  static BinaryContainer_t buildHttpRequest(const HttpRequest &request);
+
+  /// Sends a request and collects the decoded response body.
+  HttpResponse exchange(const HttpRequest &request,
+                        std::size_t maxBytes = kMaxResponseBytes);
+
+  /// Sends a request and streams the decoded response body into sink without
+  /// buffering the full body in memory.
+  HttpStreamResult stream(const HttpRequest &request, const BodySink &sink,
+                          std::size_t maxBytes = kMaxResponseBytes);
 
   /**
    * @brief Extracts the HTTP response body (payload) from a raw response.
    *
-   * Splits the response at the first "\r\n\r\n" (end of headers) and returns
-   * everything after it. If no header/body separator is found, the whole
-   * input is returned unchanged.
+   * Splits the response at the first "\r\n\r\n" (end of headers), validates
+   * the response framing, and decodes a chunked body if necessary. Throws
+   * std::runtime_error for malformed or truncated responses.
    *
    * @param response the raw HTTP response bytes
    * @return         the payload (body) as a string
@@ -77,6 +129,9 @@ public:
    * @throws std::runtime_error if the status is not 2xx or unparseable
    */
   static void ensureHttpSuccess(const BinaryContainer_t &response,
+                                const std::string &context);
+
+  static void ensureHttpSuccess(const HttpResponse &response,
                                 const std::string &context);
 
 private:

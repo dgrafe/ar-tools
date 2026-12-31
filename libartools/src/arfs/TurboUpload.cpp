@@ -34,31 +34,22 @@ TurboUpload::TurboUpload(const std::string &host, const std::string &port)
 std::string TurboUpload::upload(const DataItem &item) {
   // POST /v1/tx with the binary DataItem bytes as the body.
   const auto &binary = item.binary();
-  std::string request =
-      "POST /v1/tx HTTP/1.1\r\n"
-      "Host: " + _host + "\r\n"
-      "User-Agent: ar-tools/" ARTOOLS_VERSION "\r\n"
-      "Accept: application/json\r\n"
-      "Content-Type: application/octet-stream\r\n"
-      "Content-Length: " + std::to_string(binary.size()) + "\r\n"
-      "Connection: close\r\n"
-      "\r\n";
-
-  // Build the full request: headers + binary body.
-  artools::types::BinaryContainer_t reqBin(request.begin(), request.end());
-  reqBin.insert(reqBin.end(), binary.begin(), binary.end());
+  artools::transport::TLSClient::HttpRequest request;
+  request.method = "POST";
+  request.host = _host;
+  request.path = "/v1/tx";
+  request.contentType = "application/octet-stream";
+  if (!binary.empty())
+    request.body.assign(reinterpret_cast<const char *>(binary.data()),
+                        binary.size());
 
   artools::transport::TLSClient client(_host, _port);
-  client.write(reqBin);
-
-  artools::types::BinaryContainer_t response;
-  client.read(response);
+  const auto response = client.exchange(request);
 
   artools::transport::TLSClient::ensureHttpSuccess(response, "TurboUpload");
 
   // The response is JSON with an "id" field.
-  std::string payload =
-      artools::transport::TLSClient::extractPayload(response);
+  const std::string &payload = response.body;
   rapidjson::Document doc;
   if (doc.Parse(payload.c_str()).HasParseError() || !doc.IsObject() ||
       !doc.HasMember("id") || !doc["id"].IsString())

@@ -81,45 +81,15 @@ artools::crypto::PEM::BinaryContainer_t uuidToBytes(const std::string &uuid) {
 // Other gateways (e.g. turbo-gateway.com) send a standard HTTP Location
 // header. This helper checks the header first, then falls back to the JSON
 // body.
-std::string extractLocation(const Drives::BinaryContainer_t &response) {
-  // 1. Look for an HTTP "Location:" header in the response headers.
-  std::string raw(response.begin(), response.end());
-  auto headerEnd = raw.find("\r\n\r\n");
-  std::string headers = headerEnd == std::string::npos ? raw
-                                                       : raw.substr(0, headerEnd);
-  std::size_t pos = 0;
-  while (pos < headers.size()) {
-    auto lineEnd = headers.find("\r\n", pos);
-    if (lineEnd == std::string::npos) lineEnd = headers.size();
-    std::string line = headers.substr(pos, lineEnd - pos);
-    // Case-insensitive "Location:" prefix.
-    if (line.size() > 9 &&
-        (line[0] == 'L' || line[0] == 'l') &&
-        (line[1] == 'o' || line[1] == 'O') &&
-        (line[2] == 'c' || line[2] == 'C') &&
-        (line[3] == 'a' || line[3] == 'A') &&
-        (line[4] == 't' || line[4] == 'T') &&
-        (line[5] == 'i' || line[5] == 'I') &&
-        (line[6] == 'o' || line[6] == 'O') &&
-        (line[7] == 'n' || line[7] == 'N') &&
-        line[8] == ':') {
-      std::string value = line.substr(9);
-      // Trim leading whitespace.
-      auto first = value.find_first_not_of(" \t");
-      if (first != std::string::npos) value = value.substr(first);
-      // Trim trailing whitespace / CR.
-      auto last = value.find_last_not_of(" \t\r");
-      if (last != std::string::npos) value = value.substr(0, last + 1);
-      if (!value.empty()) return value;
-    }
-    pos = lineEnd + 2;
-  }
+std::string extractLocation(
+    const artools::transport::TLSClient::HttpResponse &response) {
+  std::string location = response.header("location");
+  if (!location.empty())
+    return location;
 
-  // 2. Fall back to the JSON body format used by arweave.net.
-  std::string payload =
-      artools::transport::TLSClient::extractPayload(response);
+  // Fall back to the JSON body format used by arweave.net.
   rapidjson::Document doc;
-  if (doc.Parse(payload.c_str()).HasParseError() || !doc.IsObject() ||
+  if (doc.Parse(response.body.c_str()).HasParseError() || !doc.IsObject() ||
       !doc.HasMember("location") || !doc["location"].IsString())
     return "";
   return doc["location"].GetString();
@@ -238,29 +208,19 @@ std::vector<Drive> Drives::listDrives(const std::string &address,
 
   for (;;) {
     // Build and send the GraphQL POST request.
-    std::string body = buildQuery(address, cursor);
-    std::string request =
-        "POST /graphql HTTP/1.1\r\n"
-        "Host: " + _host + "\r\n"
-        "User-Agent: ar-tools/" ARTOOLS_VERSION "\r\n"
-        "Accept: application/json\r\n"
-        "Content-Type: application/json\r\n"
-        "Content-Length: " + std::to_string(body.size()) + "\r\n"
-        "Connection: close\r\n"
-        "\r\n" +
-        body;
+    artools::transport::TLSClient::HttpRequest request;
+    request.method = "POST";
+    request.host = _host;
+    request.path = "/graphql";
+    request.contentType = "application/json";
+    request.body = buildQuery(address, cursor);
 
     artools::transport::TLSClient client(_host, _port);
-    BinaryContainer_t reqBin(request.begin(), request.end());
-    client.write(reqBin);
-
-    BinaryContainer_t response;
-    client.read(response);
+    const auto response = client.exchange(request);
 
     artools::transport::TLSClient::ensureHttpSuccess(response, "Drives");
 
-    std::string payload =
-        artools::transport::TLSClient::extractPayload(response);
+    const std::string &payload = response.body;
     if (payload.empty())
       throw std::runtime_error("Drives: empty GraphQL response");
 
@@ -302,23 +262,14 @@ std::vector<Drive> Drives::listDrives(const std::string &address,
       // Follow up to a few redirects (arweave.net redirects to a canonical
       // transaction subdomain).
       for (int redirects = 0; redirects < 5; ++redirects) {
-        std::string request =
-            "GET " + path + " HTTP/1.1\r\n"
-            "Host: " + host + "\r\n"
-            "User-Agent: ar-tools/" ARTOOLS_VERSION "\r\n"
-            "Accept: application/json\r\n"
-            "Connection: close\r\n"
-            "\r\n";
+        artools::transport::TLSClient::HttpRequest request;
+        request.host = host;
+        request.path = path;
 
         artools::transport::TLSClient client(host, port);
-        BinaryContainer_t reqBin(request.begin(), request.end());
-        client.write(reqBin);
+        const auto response = client.exchange(request);
 
-        BinaryContainer_t response;
-        client.read(response);
-
-        int status =
-            artools::transport::TLSClient::getHttpStatusCode(response);
+        const int status = response.status;
         if (status >= 300 && status < 400) {
           // Redirect: follow the Location header.
           std::string loc = extractLocation(response);
@@ -352,7 +303,7 @@ std::vector<Drive> Drives::listDrives(const std::string &address,
         }
 
         artools::transport::TLSClient::ensureHttpSuccess(response, "Drives");
-        meta = artools::transport::TLSClient::extractPayload(response);
+        meta = response.body;
         break;
       }
 

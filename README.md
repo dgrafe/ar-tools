@@ -142,7 +142,7 @@ ar-tools/
 |---|---|---|
 | **CMake ≥ 3.25** | Build system | |
 | **C++23 compiler** | Language standard (`std::expected`) | tested with GCC 15 / Clang 21 |
-| **OpenSSL (libssl-dev)** | Cryptography (RSA, SHA-256, HMAC, TLS) | `find_package(OpenSSL REQUIRED)` |
+| **OpenSSL >= 3.0 (libssl-dev)** | Cryptography (RSA, SHA-256, HMAC, TLS) | `find_package(OpenSSL 3.0 REQUIRED)` |
 | **GoogleTest (libgtest-dev)** | Unit tests | `find_package(GTest REQUIRED)` |
 | **RapidJSON (rapidjson-dev)** | JSON parsing (JWK, ArFS metadata, GraphQL, caches) | header-only; system package preferred, otherwise FetchContent (pinned commit) |
 | **libargon2 (libargon2-dev)** | Argon2id password stretching (ArFS v0.16) | found via pkg-config or `find_library` |

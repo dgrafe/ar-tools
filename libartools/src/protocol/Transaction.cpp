@@ -256,23 +256,15 @@ bool Transaction::submit() const { return submit(kHost, kPort); }
 bool Transaction::submit(const std::string &host,
                          const std::string &port) const {
 
-  std::string request =
-      "POST /tx HTTP/1.1\r\n"
-      "Host: " + host + "\r\n"
-      "User-Agent: ar-tools/" ARTOOLS_VERSION "\r\n"
-      "Accept: application/json\r\n"
-      "Content-Type: application/json\r\n"
-      "Content-Length: " + std::to_string(_json.size()) + "\r\n"
-      "Connection: close\r\n"
-      "\r\n" +
-      _json;
+  artools::transport::TLSClient::HttpRequest request;
+  request.method = "POST";
+  request.host = host;
+  request.path = "/tx";
+  request.contentType = "application/json";
+  request.body = _json;
 
   artools::transport::TLSClient client(host, port);
-  BinaryContainer_t reqBin(request.begin(), request.end());
-  client.write(reqBin);
-
-  BinaryContainer_t response;
-  client.read(response);
+  const auto response = client.exchange(request);
 
   // A successful submission returns HTTP 200 with body "OK"; anything else
   // (including an unparseable response) is an error.

@@ -1,9 +1,14 @@
-add_executable(ar-test main.cpp BIP39_tests.cpp SHA256_tests.cpp SHA384_tests.cpp BASE64_tests.cpp BASE64url_tests.cpp PEM_tests.cpp WalletRecovery_tests.cpp Transaction_tests.cpp Protocol_tests.cpp Crypto_tests.cpp ArfsMetadata_tests.cpp ArfsDriveReader_tests.cpp ArfsSnapshot_tests.cpp ArfsCrypto_tests.cpp ArfsDriveKey_tests.cpp ArfsDriveStateCache_tests.cpp ArfsDataItem_tests.cpp Error_tests.cpp Secret_tests.cpp DriveCommon_tests.cpp ${CMAKE_SOURCE_DIR}/ar-drive/Common.cpp)
+add_executable(ar-test main.cpp BIP39_tests.cpp SHA256_tests.cpp SHA384_tests.cpp BASE64_tests.cpp BASE64url_tests.cpp PEM_tests.cpp WalletRecovery_tests.cpp Transaction_tests.cpp Protocol_tests.cpp Crypto_tests.cpp ArfsMetadata_tests.cpp ArfsDriveReader_tests.cpp ArfsSnapshot_tests.cpp ArfsCrypto_tests.cpp ArfsDriveKey_tests.cpp ArfsDriveStateCache_tests.cpp ArfsDataItem_tests.cpp Error_tests.cpp Secret_tests.cpp DriveCommon_tests.cpp TLSClient_tests.cpp ${CMAKE_SOURCE_DIR}/ar-drive/Common.cpp)
+
+find_package(Threads REQUIRED)
 
 target_link_libraries(ar-test
  PRIVATE
   GTest::GTest
-  artools)
+  artools
+  OpenSSL::SSL
+  OpenSSL::Crypto
+  Threads::Threads)
 
 target_include_directories(ar-test PRIVATE ${CMAKE_SOURCE_DIR}/ar-drive)
 

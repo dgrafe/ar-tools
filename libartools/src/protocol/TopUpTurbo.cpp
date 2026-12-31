@@ -71,35 +71,22 @@ TopUpTurbo::TopUpTurbo(artools::wallet::WalletInstance &wallet,
 
   // 4. Claim the credits by posting the transaction id to the Turbo payment
   //    service.
-  std::string body = buildClaimBody(_transactionId);
-  std::string request =
-      "POST /v1/account/balance/arweave HTTP/1.1\r\n"
-      "Host: " + turboHost + "\r\n"
-      "User-Agent: ar-tools/" ARTOOLS_VERSION "\r\n"
-      "Accept: application/json\r\n"
-      "Content-Type: application/json\r\n"
-      "Content-Length: " + std::to_string(body.size()) + "\r\n"
-      "Connection: close\r\n"
-      "\r\n" +
-      body;
+  artools::transport::TLSClient::HttpRequest request;
+  request.method = "POST";
+  request.host = turboHost;
+  request.path = "/v1/account/balance/arweave";
+  request.contentType = "application/json";
+  request.body = buildClaimBody(_transactionId);
 
   artools::transport::TLSClient client(turboHost, turboPort);
-  BinaryContainer_t reqBin(request.begin(), request.end());
-  client.write(reqBin);
-
-  BinaryContainer_t response;
-  client.read(response);
+  const auto response = client.exchange(request);
 
   // The claim may return 200 (credited) or 202 (pending); both are accepted.
-  const int status =
-      artools::transport::TLSClient::getHttpStatusCode(response);
-  if (status != 200 && status != 202)
+  if (response.status != 200 && response.status != 202)
     artools::transport::TLSClient::ensureHttpSuccess(response, "TopUpTurbo");
 
   _accepted = true;
-  std::string payload =
-      artools::transport::TLSClient::extractPayload(response);
-  _message = parseMessage(payload);
+  _message = parseMessage(response.body);
 }
 
 std::string TopUpTurbo::buildClaimBody(const std::string &transactionId) {

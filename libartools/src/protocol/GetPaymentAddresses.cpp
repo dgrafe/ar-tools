@@ -30,28 +30,19 @@ GetPaymentAddresses::GetPaymentAddresses()
 GetPaymentAddresses::GetPaymentAddresses(const std::string &host,
                                          const std::string &port) {
   // Build the HTTP GET request for the payment service info endpoint.
-  std::string request =
-      "GET /v1/info HTTP/1.1\r\n"
-      "Host: " + host + "\r\n"
-      "User-Agent: ar-tools/" ARTOOLS_VERSION "\r\n"
-      "Accept: application/json\r\n"
-      "Connection: close\r\n"
-      "\r\n";
+  artools::transport::TLSClient::HttpRequest request;
+  request.host = host;
+  request.path = "/v1/info";
 
-  // Send the request over TLS and read the full response.
   artools::transport::TLSClient client(host, port);
-  BinaryContainer_t reqBin(request.begin(), request.end());
-  client.write(reqBin);
-
-  BinaryContainer_t response;
-  client.read(response);
+  const auto response = client.exchange(request);
 
   // Reject gateway error pages (4xx/5xx) instead of parsing them as JSON.
   artools::transport::TLSClient::ensureHttpSuccess(response,
                                                    "GetPaymentAddresses");
 
   // Extract the payload (body) and parse the "addresses" object.
-  std::string payload = artools::transport::TLSClient::extractPayload(response);
+  const std::string &payload = response.body;
   if (payload.empty())
     throw std::runtime_error("GetPaymentAddresses: empty response payload");
 

@@ -27,28 +27,18 @@ GetTxAnchor::GetTxAnchor() : GetTxAnchor(kHost, kPort) {}
 GetTxAnchor::GetTxAnchor(const std::string &host, const std::string &port) {
 
   // Build the HTTP GET request for the transaction anchor.
-  std::string request =
-      "GET /tx_anchor HTTP/1.1\r\n"
-      "Host: " + host + "\r\n"
-      "User-Agent: ar-tools/" ARTOOLS_VERSION "\r\n"
-      "Accept: application/json\r\n"
-      "Connection: close\r\n"
-      "\r\n";
+  artools::transport::TLSClient::HttpRequest request;
+  request.host = host;
+  request.path = "/tx_anchor";
 
-  // Send the request over TLS and read the full response.
   artools::transport::TLSClient client(host, port);
-  BinaryContainer_t reqBin(request.begin(), request.end());
-  client.write(reqBin);
-
-  BinaryContainer_t response;
-  client.read(response);
+  const auto response = client.exchange(request);
 
   // Reject gateway error pages (4xx/5xx) instead of using them as an anchor.
   artools::transport::TLSClient::ensureHttpSuccess(response, "GetTxAnchor");
 
   // Extract the payload (body), which is the raw anchor string.
-  std::string payload = artools::transport::TLSClient::extractPayload(response);
-  _anchor = parseAnchor(payload);
+  _anchor = parseAnchor(response.body);
 }
 
 std::string GetTxAnchor::parseAnchor(const std::string &payload) {
