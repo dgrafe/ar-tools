@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "types.h"
 #include "crypto/hkdf.h"
 #include "crypto/pem.h"
 
@@ -55,9 +56,10 @@ namespace arfs {
  * @throws std::runtime_error if signing or derivation fails
  */
 std::vector<artools::crypto::HKDF::BinaryContainer_t> deriveDriveKeys(
-    const artools::crypto::PEM &wallet, const std::string &driveId,
-    const std::string &signatureType, const std::string &driveKeyDerivation,
-    const std::string &password);
+    const artools::crypto::PEM &wallet, const types::DriveId &driveId,
+    const types::SignatureType &signatureType,
+    const types::DriveKeyDerivation &driveKeyDerivation,
+    const types::Password &password);
 
 /**
  * @brief Signs the ArFS drive signing key with the wallet.
@@ -78,8 +80,8 @@ std::vector<artools::crypto::HKDF::BinaryContainer_t> deriveDriveKeys(
  * @throws std::runtime_error if signing fails
  */
 std::string signDriveKey(const artools::crypto::PEM &wallet,
-                         const std::string &driveId,
-                         const std::string &signatureType);
+                         const types::DriveId &driveId,
+                         const types::SignatureType &signatureType);
 
 } // namespace arfs
 } // namespace artools

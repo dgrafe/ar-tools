@@ -90,7 +90,7 @@ public:
   using BinaryContainer_t = artools::types::BinaryContainer_t;
 
   // Maximum size of a Drive Key record's data (1 MiB).
-  static constexpr std::size_t kMaxRecordSize = 1024 * 1024;
+  static constexpr std::size_t kMaxRecordSize = std::size_t{1024} * 1024;
 
   /**
    * @brief Derives the key that a Drive Key entity introduces.
@@ -103,11 +103,11 @@ public:
    * @return             the 32-byte key K
    * @throws std::runtime_error if derivation fails
    */
-  static BinaryContainer_t deriveKey(const std::string &password,
-                                     const std::string &ownerAddress,
+  static BinaryContainer_t deriveKey(const types::Password &password,
+                                     const types::OwnerAddress &ownerAddress,
                                      const BinaryContainer_t &signature,
-                                     const std::string &driveId,
-                                     const std::string &driveKeyId);
+                                     const types::DriveId &driveId,
+                                     const types::DriveKeyId &driveKeyId);
 
   /**
    * @brief Decrypts and parses a Drive Key entity's data.
@@ -121,9 +121,9 @@ public:
    * @throws std::runtime_error if decryption or parsing fails
    */
   static DriveKeyRecord decryptRecord(const BinaryContainer_t &key,
-                                      const std::string &cipherIv,
-                                      const std::string &driveId,
-                                      const std::string &driveKeyId,
+                                      const types::CipherIv &cipherIv,
+                                      const types::DriveId &driveId,
+                                      const types::DriveKeyId &driveKeyId,
                                       const BinaryContainer_t &data);
 };
 

@@ -108,7 +108,7 @@ public:
    * @param port the gateway port as a string
    * @throws std::runtime_error if the request fails
    */
-  Drives(const std::string &host, const std::string &port);
+  Drives(const types::Host &host, const types::Port &port);
 
   /**
    * @brief Constructs a drives query helper with the owning wallet.
@@ -130,8 +130,8 @@ public:
    * @param port   the gateway port as a string
    * @throws std::runtime_error if the request fails
    */
-  Drives(const artools::crypto::PEM &wallet, const std::string &host,
-         const std::string &port);
+  Drives(const artools::crypto::PEM &wallet, const types::Host &host,
+         const types::Port &port);
 
   /**
    * @brief Lists all drives owned by an address.
@@ -147,8 +147,8 @@ public:
    * @return         the list of drives (newest first)
    * @throws std::runtime_error if the GraphQL request fails
    */
-  std::vector<Drive> listDrives(const std::string &address,
-                                const std::string &password = "");
+  std::vector<Drive> listDrives(const types::WalletAddress &address,
+                                const types::Password &password = "");
 
   /**
    * @brief Builds the GraphQL query body for listing drives.

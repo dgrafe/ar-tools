@@ -65,11 +65,14 @@ std::string randomIv() {
 
 // Encrypts a plaintext with AES-256-GCM under the given key and IV.
 std::string encrypt(const artools::crypto::HKDF::BinaryContainer_t &key,
-                    const std::string &ivB64, const std::string &plaintext) {
+                    const types::CipherIv &ivB64,
+                    const types::FileContent &plaintext) {
+  const std::string &ivText = ivB64.str();
+  const std::string &plainText = plaintext.str();
   artools::crypto::BASE64url::CodingDataType ivBytes;
-  artools::crypto::BASE64url::decode(ivB64, ivBytes);
-  artools::crypto::AESGCM::BinaryContainer_t plain(plaintext.begin(),
-                                                   plaintext.end());
+  artools::crypto::BASE64url::decode(ivText, ivBytes);
+  artools::crypto::AESGCM::BinaryContainer_t plain(plainText.begin(),
+                                                   plainText.end());
   auto cipher = artools::crypto::AESGCM::encrypt(key, ivBytes, plain);
   return std::string(cipher.begin(), cipher.end());
 }
@@ -191,7 +194,7 @@ std::string uploadFileMetadataRevision(
 
 ArfsWriter::ArfsWriter() = default;
 
-ArfsWriter::ArfsWriter(const std::string &host, const std::string &port)
+ArfsWriter::ArfsWriter(const types::Host &host, const types::Port &port)
     : _upload(host, port) {}
 
 std::string ArfsWriter::createDrive(const artools::crypto::PEM &wallet,
@@ -282,24 +285,28 @@ std::string ArfsWriter::createDrive(const artools::crypto::PEM &wallet,
 }
 
 std::string ArfsWriter::createFolder(const artools::crypto::PEM &wallet,
-                                     const std::string &driveId,
-                                     const std::string &name,
-                                     const std::string &parentFolderId,
-                                     const std::string &rootFolderId,
+                                     const types::DriveId &driveId,
+                                     const types::Name &name,
+                                     const types::ParentFolderId &parentFolderId,
+                                     const types::RootFolderId &rootFolderId,
                                      bool isPrivate,
-                                     const std::string &password) {
+                                     const types::Password &password) {
+  const std::string &driveIdStr = driveId.str();
+  const std::string &nameStr = name.str();
+  const std::string &parentStr = parentFolderId.str();
+  const std::string &rootStr = rootFolderId.str();
+  const std::string &passwordStr = password.str();
   // 1. Generate the Folder-Id and build the Folder metadata JSON.
   FolderEntity folder;
   folder.folderId = UUID::v4();
-  folder.driveId = driveId;
+  folder.driveId = driveIdStr;
   // A top-level folder (no explicit parent) is placed under the drive root.
-  folder.parentFolderId =
-      parentFolderId.empty() ? rootFolderId : parentFolderId;
-  folder.name = name;
+  folder.parentFolderId = parentStr.empty() ? rootStr : parentStr;
+  folder.name = nameStr;
 
   // 2. Wrap the folder in a DataItem and upload it to Turbo.
-  return uploadFolderRevision(_upload, wallet, driveId, folder, isPrivate,
-                              password);
+  return uploadFolderRevision(_upload, wallet, driveIdStr, folder, isPrivate,
+                              passwordStr);
 }
 
 std::string ArfsWriter::updateFolder(const artools::crypto::PEM &wallet,
@@ -317,17 +324,18 @@ std::string ArfsWriter::updateFolder(const artools::crypto::PEM &wallet,
 }
 
 std::string ArfsWriter::createSnapshot(const artools::crypto::PEM &wallet,
-                                       const std::string &driveId,
-                                       const std::string &host,
-                                       const std::string &port,
-                                       const std::string &password) {
+                                       const types::DriveId &driveId,
+                                       const types::Host &host,
+                                       const types::Port &port,
+                                       const types::Password &password) {
+  const std::string &driveIdStr = driveId.str();
   // The snapshot stores the encrypted metadata as-is (base64url-encoded for
   // private drives), so the password is not needed to build it.
   (void)password;
 
   // 1. Fetch all of the drive's transactions from the gateway.
   DriveReader reader(wallet, host, port);
-  auto revisions = reader.fetchAllRevisions(driveId);
+  auto revisions = reader.fetchAllRevisions(driveIdStr);
   if (revisions.empty())
     throw std::runtime_error("ArfsWriter: no transactions found for drive");
 
@@ -413,7 +421,7 @@ std::string ArfsWriter::createSnapshot(const artools::crypto::PEM &wallet,
   std::vector<DataItem::Tag> snapshotTags = {
       {tags::kArfs, tags::kArfsVersion},
       {tags::kContentType, tags::kContentTypeJson},
-      {tags::kDriveId, driveId},
+      {tags::kDriveId, driveIdStr},
       {tags::kEntityType, tags::kEntitySnapshot},
       {tags::kSnapshotId, snapshotId},
       {tags::kBlockStart, "0"},
@@ -432,28 +440,36 @@ std::string ArfsWriter::createSnapshot(const artools::crypto::PEM &wallet,
 }
 
 std::string ArfsWriter::createFile(const artools::crypto::PEM &wallet,
-                                   const std::string &driveId,
-                                   const std::string &parentFolderId,
-                                   const std::string &name,
+                                   const types::DriveId &driveId,
+                                   const types::ParentFolderId &parentFolderId,
+                                   const types::Name &name,
                                    const BinaryContainer_t &data,
-                                   const std::string &dataContentType,
+                                   const types::DataContentType &dataContentType,
                                    bool isPrivate,
-                                   const std::string &password,
-                                   const std::string &fileId,
-                                   const std::string &rootFolderId) {
+                                   const types::Password &password,
+                                   const types::FileId &fileId,
+                                   const types::RootFolderId &rootFolderId) {
+  const std::string &driveIdStr = driveId.str();
+  const std::string &parentStr = parentFolderId.str();
+  const std::string &nameStr = name.str();
+  const std::string &contentTypeStr = dataContentType.str();
+  const std::string &passwordStr = password.str();
+  const std::string &fileIdStr = fileId.str();
+  const std::string &rootStr = rootFolderId.str();
+
   // 1. Use the given File-Id (update) or generate a new one (new file).
-  std::string effectiveFileId = fileId.empty() ? UUID::v4() : fileId;
+  std::string effectiveFileId = fileIdStr.empty() ? UUID::v4() : fileIdStr;
 
   // A top-level file (no explicit parent) is placed under the drive root,
   // matching the ArDrive reference implementation.
   std::string effectiveParentFolderId =
-      parentFolderId.empty() ? rootFolderId : parentFolderId;
+      parentStr.empty() ? rootStr : parentStr;
 
   // 2. Derive the file key for a private drive:
   //    F = HKDF-SHA256(driveKey, salt=1 zero byte, info=fileId-16B).
   artools::crypto::HKDF::BinaryContainer_t fileKey;
   if (isPrivate) {
-    if (password.empty())
+    if (passwordStr.empty())
       throw std::runtime_error("ArfsWriter: private drive needs a password");
     auto driveKeys = deriveDriveKeys(wallet, driveId, tags::kSignatureType2,
                                      "", password);
@@ -469,7 +485,7 @@ std::string ArfsWriter::createFile(const artools::crypto::PEM &wallet,
   //    The data transaction carries the file's MIME type so the gateway can
   //    serve it correctly at arweave.net/{data tx id}.
   std::vector<DataItem::Tag> dataTags = {
-      {tags::kContentType, dataContentType},
+      {tags::kContentType, contentTypeStr},
       {tags::kUnixTime, std::to_string(unixTime())},
   };
   BinaryContainer_t dataBytes = data;
@@ -486,16 +502,16 @@ std::string ArfsWriter::createFile(const artools::crypto::PEM &wallet,
   // 4. Build and upload the file metadata revision.
   FileEntity file;
   file.fileId = effectiveFileId;
-  file.driveId = driveId;
+  file.driveId = driveIdStr;
   file.parentFolderId = effectiveParentFolderId;
-  file.name = name;
+  file.name = nameStr;
   file.size = data.size();
   file.lastModifiedDate = unixTime() * 1000;
   file.dataTxId = dataTxId;
-  file.dataContentType = dataContentType;
+  file.dataContentType = contentTypeStr;
 
-  return uploadFileMetadataRevision(_upload, wallet, driveId, file, isPrivate,
-                                    password,
+  return uploadFileMetadataRevision(_upload, wallet, driveIdStr, file,
+                                    isPrivate, passwordStr,
                                     isPrivate ? &fileKey : nullptr);
 }
 
@@ -535,18 +551,21 @@ std::string ArfsWriter::contentTypeForName(const std::string &name) {
 }
 
 std::string ArfsWriter::createManifest(const artools::crypto::PEM &wallet,
-                                       const std::string &driveId,
-                                       const std::string &folderId,
-                                       const std::string &host,
-                                       const std::string &port,
-                                       const std::string &password) {
+                                       const types::DriveId &driveId,
+                                       const types::FolderId &folderId,
+                                       const types::Host &host,
+                                       const types::Port &port,
+                                       const types::Password &password) {
+  const std::string &driveIdStr = driveId.str();
+  const std::string &folderIdStr = folderId.str();
+  const std::string &passwordStr = password.str();
   // 1. Load the drive state to get the files and their data transaction ids.
   DriveReader reader(wallet, host, port);
-  auto state = reader.readDrive(driveId, password);
+  auto state = reader.readDrive(driveIdStr, passwordStr);
 
   // The target folder: the given folder, or the drive root when empty.
   const std::string targetFolder =
-      folderId.empty() ? state.drive.rootFolderId : folderId;
+      folderIdStr.empty() ? state.drive.rootFolderId : folderIdStr;
 
   // 2. Collect the files under the target folder (recursively). Build a map
   //    of folder id -> set of descendant folder ids so we can tell whether a
@@ -622,23 +641,24 @@ std::string ArfsWriter::createManifest(const artools::crypto::PEM &wallet,
 }
 
 std::string ArfsWriter::uploadFolder(const artools::crypto::PEM &wallet,
-                                     const std::string &driveId,
-                                     const std::string &localPath,
-                                     const std::string &parentFolderId,
-                                     const std::string &rootFolderId,
+                                     const types::DriveId &driveId,
+                                     const types::LocalPath &localPath,
+                                     const types::ParentFolderId &parentFolderId,
+                                     const types::RootFolderId &rootFolderId,
                                      bool isPrivate,
-                                     const std::string &password) {
+                                     const types::Password &password) {
   namespace fs = std::filesystem;
+  const std::string &localPathStr = localPath.str();
 
   // 1. Create a folder for the local directory's name.
-  std::string folderName = fs::path(localPath).filename().string();
-  if (folderName.empty()) folderName = localPath;
-  std::string folderId = createFolder(wallet, driveId, folderName,
-                                      parentFolderId, rootFolderId, isPrivate,
-                                      password);
+  std::string folderName = fs::path(localPathStr).filename().string();
+  if (folderName.empty()) folderName = localPathStr;
+  std::string folderId =
+      createFolder(wallet, driveId, folderName, parentFolderId, rootFolderId,
+                   isPrivate, password);
 
   // 2. Recursively walk the directory: create subfolders and upload files.
-  for (const auto &entry : fs::directory_iterator(localPath)) {
+  for (const auto &entry : fs::directory_iterator(localPathStr)) {
     if (entry.is_directory()) {
       uploadFolder(wallet, driveId, entry.path().string(), folderId,
                    rootFolderId, isPrivate, password);

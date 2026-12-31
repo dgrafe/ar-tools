@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include <types.h>
 #include <arfs/ArfsWriter.h>
 #include <arfs/DriveReader.h>
 #include <arfs/Drives.h>
@@ -49,8 +50,8 @@ struct DriveSession {
   artools::arfs::DriveState state;
 };
 
-std::string displayDriveName(const std::string &name,
-                             const std::string &privacy);
+std::string displayDriveName(const artools::types::DriveName &name,
+                             const artools::types::DrivePrivacy &privacy);
 std::string displayDriveName(const artools::arfs::Drive &d);
 std::string displayDriveName(const artools::arfs::DriveEntity &d);
 
@@ -73,15 +74,16 @@ std::string resolveOwnerAddress(
     const std::string &owner);
 
 std::string resolveDriveId(const artools::wallet::WalletInstance_t &wallet,
-                           const std::string &gateway,
-                           const std::string &password,
-                           const std::string &idOrName,
-                           const std::string &owner = "");
+                           const artools::types::Gateway &gateway,
+                           const artools::types::Password &password,
+                           const artools::types::NameOrId &idOrName,
+                           const artools::types::OwnerAddress &owner = "");
 
 artools::arfs::DriveState loadDriveState(
     const artools::wallet::WalletInstance_t &wallet,
-    const std::string &gateway, const std::string &driveId,
-    const std::string &password);
+    const artools::types::Gateway &gateway,
+    const artools::types::DriveId &driveId,
+    const artools::types::Password &password);
 
 DriveOptions parseDriveOptions(artools::cli::Options &opts);
 

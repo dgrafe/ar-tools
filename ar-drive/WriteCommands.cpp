@@ -60,7 +60,7 @@ int cmdCreateDrive(const artools::wallet::WalletInstance_t &wallet, char **argv,
   artools::cli::Options opts;
   addDriveCommonOptions(opts, /*withOwner=*/false);
   opts.addFlag("--private");
-  opts.parse(argv, argc, start);
+  opts.parse(argv, argc, artools::types::ArgumentStart(start));
 
   bool isPrivate = opts.has("--private");
   auto driveOpts = parseDriveOptions(opts);
@@ -75,7 +75,7 @@ int cmdCreateDrive(const artools::wallet::WalletInstance_t &wallet, char **argv,
                                            isPrivate, driveOpts.password);
 
   std::cout << "Created drive '" << name << "' (" << driveId << ")"
-            << (isPrivate ? " [private]" : " [public]") << std::endl;
+            << (isPrivate ? " [private]" : " [public]") << '\n';
   return 0;
 }
 /**
@@ -99,7 +99,7 @@ int cmdCreateFolder(const artools::wallet::WalletInstance_t &wallet,
   artools::cli::Options opts;
   addDriveCommonOptions(opts, /*withOwner=*/false);
   opts.addValue("--parent", "a folder id");
-  opts.parse(argv, argc, start);
+  opts.parse(argv, argc, artools::types::ArgumentStart(start));
 
   std::string parentFolderId = opts.value("--parent");
   auto session = loadDrive(wallet, driveId, parseDriveOptions(opts));
@@ -113,7 +113,7 @@ int cmdCreateFolder(const artools::wallet::WalletInstance_t &wallet,
       state.drive.rootFolderId, isPrivate, session.password);
 
   std::cout << "Created folder '" << name << "' (" << folderId << ")"
-            << (isPrivate ? " [private]" : " [public]") << std::endl;
+            << (isPrivate ? " [private]" : " [public]") << '\n';
   return 0;
 }
 /**
@@ -133,7 +133,7 @@ int cmdCreateSnapshot(const artools::wallet::WalletInstance_t &wallet,
 
   artools::cli::Options opts;
   addDriveCommonOptions(opts, /*withOwner=*/false);
-  opts.parse(argv, argc, start);
+  opts.parse(argv, argc, artools::types::ArgumentStart(start));
 
   auto driveOpts = parseDriveOptions(opts);
 
@@ -148,7 +148,7 @@ int cmdCreateSnapshot(const artools::wallet::WalletInstance_t &wallet,
                             endpoint.port, driveOpts.password);
 
   std::cout << "Created snapshot '" << snapshotId << "' for drive " << driveId
-            << std::endl;
+            << '\n';
   return 0;
 }
 /**
@@ -169,7 +169,7 @@ int cmdCreateManifest(const artools::wallet::WalletInstance_t &wallet,
   artools::cli::Options opts;
   addDriveCommonOptions(opts, /*withOwner=*/false);
   opts.addValue("--folder", "a folder id");
-  opts.parse(argv, argc, start);
+  opts.parse(argv, argc, artools::types::ArgumentStart(start));
 
   std::string folderId = opts.value("--folder");
   auto driveOpts = parseDriveOptions(opts);
@@ -185,7 +185,7 @@ int cmdCreateManifest(const artools::wallet::WalletInstance_t &wallet,
                             endpoint.host, endpoint.port, driveOpts.password);
 
   std::cout << "Created manifest '" << manifestTxId << "' for drive " << driveId
-            << std::endl;
+            << '\n';
   return 0;
 }
 /**
@@ -211,7 +211,7 @@ int cmdUpload(const artools::wallet::WalletInstance_t &wallet, char **argv,
   opts.addValue("--parent", "a folder id");
   opts.addValue("--file-id", "a file id");
   opts.addValue("--content-type", "a value");
-  opts.parse(argv, argc, start);
+  opts.parse(argv, argc, artools::types::ArgumentStart(start));
 
   std::string parentFolderId = opts.value("--parent");
   std::string updateFileId = opts.value("--file-id");
@@ -242,7 +242,7 @@ int cmdUpload(const artools::wallet::WalletInstance_t &wallet, char **argv,
       state.drive.rootFolderId);
 
   std::cout << "Uploaded file '" << name << "' (" << fileId << ")"
-            << (isPrivate ? " [private]" : " [public]") << std::endl;
+            << (isPrivate ? " [private]" : " [public]") << '\n';
   return 0;
 }
 /**
@@ -266,7 +266,7 @@ int cmdUploadFolder(const artools::wallet::WalletInstance_t &wallet,
   artools::cli::Options opts;
   addDriveCommonOptions(opts, /*withOwner=*/false);
   opts.addValue("--parent", "a folder id");
-  opts.parse(argv, argc, start);
+  opts.parse(argv, argc, artools::types::ArgumentStart(start));
 
   std::string parentFolderId = opts.value("--parent");
   auto session = loadDrive(wallet, driveId, parseDriveOptions(opts));
@@ -280,7 +280,7 @@ int cmdUploadFolder(const artools::wallet::WalletInstance_t &wallet,
       state.drive.rootFolderId, isPrivate, session.password);
 
   std::cout << "Uploaded folder '" << path << "' (" << folderId << ")"
-            << (isPrivate ? " [private]" : " [public]") << std::endl;
+            << (isPrivate ? " [private]" : " [public]") << '\n';
   return 0;
 }
 
@@ -307,11 +307,12 @@ std::string kindName(EntityKind kind) {
 // Returns true if folderId is ancestorId itself or lies below it in the folder
 // tree.
 bool isFolderInSubtree(const artools::arfs::DriveState &state,
-                       const std::string &ancestorId,
-                       const std::string &folderId) {
-  std::string cur = folderId;
+                       const artools::types::AncestorId &ancestorId,
+                       const artools::types::FolderId &folderId) {
+  const std::string &ancestorStr = ancestorId.str();
+  std::string cur = folderId.str();
   while (!cur.empty()) {
-    if (cur == ancestorId) return true;
+    if (cur == ancestorStr) return true;
     auto it = state.folders.find(cur);
     if (it == state.folders.end()) return false;
     cur = it->second.parentFolderId;
@@ -402,29 +403,36 @@ void ensureNameAvailable(const artools::arfs::DriveState &state,
 // folder. The entity id stays the same; the previous revisions remain on
 // Arweave permanently.
 void uploadEntityRevision(const artools::wallet::WalletInstance_t &effective,
-                          const std::string &gateway,
-                          const std::string &driveId,
+                          const artools::types::Gateway &gateway,
+                          const artools::types::DriveId &driveId,
                           const artools::arfs::DriveState &state,
-                          const std::string &password, EntityKind kind,
-                          const std::string &id,
-                          const std::string &newParentFolderId,
-                          const std::string &newName) {
+                          const artools::types::Password &password,
+                          EntityKind kind, const artools::types::EntityId &id,
+                          const artools::types::ParentFolderId &newParentFolderId,
+                          const artools::types::Name &newName) {
+  const std::string &gatewayStr = gateway.str();
+  const std::string &driveIdStr = driveId.str();
+  const std::string &passwordStr = password.str();
+  const std::string &idStr = id.str();
+  const std::string &parentStr = newParentFolderId.str();
+  const std::string &nameStr = newName.str();
   bool isPrivate =
       (state.drive.privacy == artools::arfs::tags::kPrivacyPrivate);
 
-  auto writer = makeWriter(gateway);
+  auto writer = makeWriter(gatewayStr);
 
   if (kind == EntityKind::File) {
-    auto file = state.files.at(id);
-    file.parentFolderId = newParentFolderId;
-    file.name = newName;
-    writer.updateFile(effective->getPEM(), driveId, file, isPrivate, password);
+    auto file = state.files.at(idStr);
+    file.parentFolderId = parentStr;
+    file.name = nameStr;
+    writer.updateFile(effective->getPEM(), driveIdStr, file, isPrivate,
+                      passwordStr);
   } else {
-    auto folder = state.folders.at(id);
-    folder.parentFolderId = newParentFolderId;
-    folder.name = newName;
-    writer.updateFolder(effective->getPEM(), driveId, folder, isPrivate,
-                        password);
+    auto folder = state.folders.at(idStr);
+    folder.parentFolderId = parentStr;
+    folder.name = nameStr;
+    writer.updateFolder(effective->getPEM(), driveIdStr, folder, isPrivate,
+                        passwordStr);
   }
 }
 
@@ -449,7 +457,7 @@ int cmdRename(const artools::wallet::WalletInstance_t &wallet, char **argv,
   artools::cli::Options opts;
   addDriveCommonOptions(opts, /*withOwner=*/false);
   opts.addValue("--parent", "a folder id");
-  opts.parse(argv, argc, start);
+  opts.parse(argv, argc, artools::types::ArgumentStart(start));
 
   std::string requestedParent = opts.value("--parent");
   auto session = openDrive(wallet, idOrName, parseDriveOptions(opts));
@@ -491,7 +499,7 @@ int cmdRename(const artools::wallet::WalletInstance_t &wallet, char **argv,
                                            .parentFolderId)) {
     std::cout << "Nothing to rename: " << kindName(entity.kind) << " '"
               << newName << "' (" << entity.id << ") is already up to date."
-              << std::endl;
+              << '\n';
     return 0;
   }
 
@@ -506,7 +514,7 @@ int cmdRename(const artools::wallet::WalletInstance_t &wallet, char **argv,
                              : state.folders.at(entity.id).parentFolderId))
     std::cout << " (moved to folder '"
               << folderDisplayName(state, parentFolderId) << "')";
-  std::cout << std::endl;
+  std::cout << '\n';
   return 0;
 }
 
@@ -528,7 +536,7 @@ int cmdMove(const artools::wallet::WalletInstance_t &wallet, char **argv,
 
   artools::cli::Options opts;
   addDriveCommonOptions(opts, /*withOwner=*/false);
-  opts.parse(argv, argc, start);
+  opts.parse(argv, argc, artools::types::ArgumentStart(start));
 
   auto session = openDrive(wallet, idOrName, parseDriveOptions(opts));
   const auto &state = session.state;
@@ -562,7 +570,7 @@ int cmdMove(const artools::wallet::WalletInstance_t &wallet, char **argv,
     std::cout << "Nothing to move: " << kindName(entity.kind) << " '" << name
               << "' (" << entity.id << ") is already in folder '"
               << folderDisplayName(state, targetFolderId) << "'."
-              << std::endl;
+              << '\n';
     return 0;
   }
 
@@ -573,7 +581,7 @@ int cmdMove(const artools::wallet::WalletInstance_t &wallet, char **argv,
   std::cout << "Moved " << kindName(entity.kind) << " '" << name << "' ("
             << entity.id << ") to folder '"
             << folderDisplayName(state, targetFolderId) << "' ("
-            << targetFolderId << ")" << std::endl;
+            << targetFolderId << ")" << '\n';
   return 0;
 }
 

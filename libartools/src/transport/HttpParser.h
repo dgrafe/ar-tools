@@ -59,17 +59,24 @@ ResponseHead parseResponseHead(const TLSClient::BinaryContainer_t &response,
                                std::size_t sepPos);
 
 /**
+ * @brief Byte range for decoding a chunked response body.
+ */
+struct ChunkedDecodeRange {
+  std::size_t bodyStart = 0;
+  std::size_t maxOutput = 0;
+};
+
+/**
  * @brief Decodes a complete chunked HTTP response body.
  *
- * @param response  raw response bytes containing headers and body
- * @param bodyStart offset of the first byte after the header separator
- * @param maxOutput maximum number of decoded body bytes to return
- * @return          the concatenated, decoded body (capped at maxOutput)
+ * @param response raw response bytes containing headers and body
+ * @param range    body start offset and maximum decoded output length
+ * @return         the concatenated, decoded body (capped at maxOutput)
  * @throws std::runtime_error if chunk sizes, delimiters, trailers or
  *         truncation are invalid
  */
 std::string decodeChunkedBody(const TLSClient::BinaryContainer_t &response,
-                              std::size_t bodyStart, std::size_t maxOutput);
+                              const ChunkedDecodeRange &range);
 
 /**
  * @brief Incrementally parses one HTTP response and emits decoded body bytes.

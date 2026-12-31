@@ -26,19 +26,18 @@
 namespace artools {
 namespace protocol {
 
-ClaimPayment::ClaimPayment(const std::string &token,
-                           const std::string &transactionId)
+ClaimPayment::ClaimPayment(const types::PaymentToken &token,
+                           const types::TxId &transactionId)
     : ClaimPayment(token, transactionId, kHost, kPort) {}
 
-ClaimPayment::ClaimPayment(const std::string &token,
-                           const std::string &transactionId,
-                           const std::string &host,
-                           const std::string &port) {
+ClaimPayment::ClaimPayment(const types::PaymentToken &token,
+                           const types::TxId &transactionId,
+                           const types::Host &host, const types::Port &port) {
   // Build the JSON body and the HTTP POST request for the claim.
   artools::transport::TLSClient::HttpRequest request;
   request.method = "POST";
   request.host = host;
-  request.path = "/v1/account/balance/" + token;
+  request.path = "/v1/account/balance/" + token.str();
   request.contentType = "application/json";
   request.body = buildClaimBody(transactionId);
 

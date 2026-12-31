@@ -49,7 +49,7 @@ public:
    * @param host the upload service hostname
    * @param port the upload service port as a string
    */
-  ArfsWriter(const std::string &host, const std::string &port);
+  ArfsWriter(const types::Host &host, const types::Port &port);
 
   /**
    * @brief Creates a new drive (Drive entity + Root Folder entity).
@@ -87,11 +87,11 @@ public:
    * @throws std::runtime_error if signing or upload fails
    */
   std::string createFolder(const artools::crypto::PEM &wallet,
-                           const std::string &driveId,
-                           const std::string &name,
-                           const std::string &parentFolderId,
-                           const std::string &rootFolderId, bool isPrivate,
-                           const std::string &password);
+                           const types::DriveId &driveId,
+                           const types::Name &name,
+                           const types::ParentFolderId &parentFolderId,
+                           const types::RootFolderId &rootFolderId,
+                           bool isPrivate, const types::Password &password);
 
   /**
    * @brief Uploads a new revision of an existing folder.
@@ -132,9 +132,9 @@ public:
    * @throws std::runtime_error if signing or upload fails
    */
   std::string createSnapshot(const artools::crypto::PEM &wallet,
-                             const std::string &driveId,
-                             const std::string &host, const std::string &port,
-                             const std::string &password);
+                             const types::DriveId &driveId,
+                             const types::Host &host, const types::Port &port,
+                             const types::Password &password);
 
   /**
    * @brief Creates a file inside a drive.
@@ -163,14 +163,14 @@ public:
    * @throws std::runtime_error if signing or upload fails
    */
   std::string createFile(const artools::crypto::PEM &wallet,
-                         const std::string &driveId,
-                         const std::string &parentFolderId,
-                         const std::string &name,
+                         const types::DriveId &driveId,
+                         const types::ParentFolderId &parentFolderId,
+                         const types::Name &name,
                          const BinaryContainer_t &data,
-                         const std::string &dataContentType, bool isPrivate,
-                         const std::string &password,
-                         const std::string &fileId = "",
-                         const std::string &rootFolderId = "");
+                         const types::DataContentType &dataContentType,
+                         bool isPrivate, const types::Password &password,
+                         const types::FileId &fileId = "",
+                         const types::RootFolderId &rootFolderId = "");
 
   /**
    * @brief Uploads a new metadata revision of an existing file.
@@ -215,10 +215,10 @@ public:
    * @throws std::runtime_error if signing or upload fails
    */
   std::string createManifest(const artools::crypto::PEM &wallet,
-                             const std::string &driveId,
-                             const std::string &folderId,
-                             const std::string &host, const std::string &port,
-                             const std::string &password);
+                             const types::DriveId &driveId,
+                             const types::FolderId &folderId,
+                             const types::Host &host, const types::Port &port,
+                             const types::Password &password);
 
   /**
    * @brief Recursively uploads a local directory to a drive.
@@ -238,11 +238,11 @@ public:
    * @throws std::runtime_error if signing or upload fails
    */
   std::string uploadFolder(const artools::crypto::PEM &wallet,
-                           const std::string &driveId,
-                           const std::string &localPath,
-                           const std::string &parentFolderId,
-                           const std::string &rootFolderId, bool isPrivate,
-                           const std::string &password);
+                           const types::DriveId &driveId,
+                           const types::LocalPath &localPath,
+                           const types::ParentFolderId &parentFolderId,
+                           const types::RootFolderId &rootFolderId,
+                           bool isPrivate, const types::Password &password);
 
   /**
    * @brief Derives a MIME type from a file name's extension.

@@ -28,8 +28,8 @@ namespace arfs {
 
 TurboUpload::TurboUpload() : _host(kUploadHost), _port(kUploadPort) {}
 
-TurboUpload::TurboUpload(const std::string &host, const std::string &port)
-    : _host(host), _port(port) {}
+TurboUpload::TurboUpload(const types::Host &host, const types::Port &port)
+    : _host(host.str()), _port(port.str()) {}
 
 std::string TurboUpload::upload(const DataItem &item) {
   // POST /v1/tx with the binary DataItem bytes as the body.

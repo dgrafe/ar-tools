@@ -37,6 +37,7 @@
 #include <openssl/rand.h>
 #include <openssl/rsa.h>
 
+#include "CheckedInt.h"
 #include "crypto/base64url.h"
 #include "crypto/pem.h"
 #include "crypto/sha256.h"
@@ -70,7 +71,7 @@ struct PEM::Impl {
  * @return          the lowercase hex string of the component
  */
 static std::string getKeyComponentAsHex(const PrivateKey_t &pKey,
-                                        std::string paramName) {
+                                        const std::string &paramName) {
 
   BIGNUM *bn_n = nullptr;
   EVP_PKEY_get_bn_param(pKey.get(), paramName.c_str(), &bn_n);
@@ -99,7 +100,8 @@ static std::string getKeyComponentAsHex(const PrivateKey_t &pKey,
 static std::shared_ptr<BIGNUM>
 getBigNumFromBinary(PEM::BinaryContainer_t cont) {
 
-  BIGNUM *bn = BN_bin2bn(cont.data(), cont.size(), nullptr);
+  const int length = detail::checkedIntSize(cont.size(), "PEM");
+  BIGNUM *bn = BN_bin2bn(cont.data(), length, nullptr);
   return std::shared_ptr<BIGNUM>(bn, BN_free);
 }
 
@@ -116,7 +118,7 @@ getBigNumFromBinary(PEM::BinaryContainer_t cont) {
  * @param cont      output container, resized and filled on return
  */
 static void getKeyComponentAsUInt8(const PrivateKey_t &pKey,
-                                   std::string paramName,
+                                   const std::string &paramName,
                                    PEM::BinaryContainer_t &cont) {
 
   BIGNUM *bn_n = nullptr;
@@ -138,10 +140,11 @@ static void getKeyComponentAsUInt8(const PrivateKey_t &pKey,
  * @param cont      the big-endian byte sequence to install
  */
 static void setKeyComponentAsUInt8(const PrivateKey_t &pKey,
-                                   std::string paramName,
+                                   const std::string &paramName,
                                    const PEM::BinaryContainer_t &cont) {
 
-  BIGNUM *bn_n = BN_bin2bn(cont.data(), cont.size(), nullptr);
+  const int length = detail::checkedIntSize(cont.size(), "PEM");
+  BIGNUM *bn_n = BN_bin2bn(cont.data(), length, nullptr);
   EVP_PKEY_set_bn_param(pKey.get(), paramName.c_str(), bn_n);
   BN_free(bn_n);
 }

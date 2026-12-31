@@ -58,7 +58,7 @@ int cmdListDrives(const artools::wallet::WalletInstance_t &wallet, char **argv,
                   int argc, int start) {
   artools::cli::Options opts;
   addDriveCommonOptions(opts, /*withOwner=*/true);
-  opts.parse(argv, argc, start);
+  opts.parse(argv, argc, artools::types::ArgumentStart(start));
 
   auto driveOpts = parseDriveOptions(opts);
   const std::string address =
@@ -71,15 +71,15 @@ int cmdListDrives(const artools::wallet::WalletInstance_t &wallet, char **argv,
   auto list = drives.listDrives(address, driveOpts.password);
 
   if (list.empty()) {
-    std::cout << "No drives found." << std::endl;
+    std::cout << "No drives found." << '\n';
     return 0;
   }
 
   for (const auto &d : list) {
-    std::cout << "Drive: " << displayDriveName(d) << std::endl;
-    std::cout << "  id:      " << d.driveId << std::endl;
-    std::cout << "  privacy: " << d.privacy << std::endl;
-    std::cout << "  tx:      " << d.txId << std::endl;
+    std::cout << "Drive: " << displayDriveName(d) << '\n';
+    std::cout << "  id:      " << d.driveId << '\n';
+    std::cout << "  privacy: " << d.privacy << '\n';
+    std::cout << "  tx:      " << d.txId << '\n';
   }
   return 0;
 }
@@ -100,23 +100,23 @@ int cmdDriveInfo(const artools::wallet::WalletInstance_t &wallet, char **argv,
 
   artools::cli::Options opts;
   addDriveCommonOptions(opts, /*withOwner=*/true);
-  opts.parse(argv, argc, start);
+  opts.parse(argv, argc, artools::types::ArgumentStart(start));
   auto session = openDrive(wallet, idOrName, parseDriveOptions(opts));
 
   const auto &state = session.state;
   const auto &d = state.drive;
-  std::cout << "Drive: " << displayDriveName(d) << std::endl;
-  std::cout << "  id:                " << d.driveId << std::endl;
-  std::cout << "  privacy:           " << d.privacy << std::endl;
-  std::cout << "  rootFolderId:      " << d.rootFolderId << std::endl;
+  std::cout << "Drive: " << displayDriveName(d) << '\n';
+  std::cout << "  id:                " << d.driveId << '\n';
+  std::cout << "  privacy:           " << d.privacy << '\n';
+  std::cout << "  rootFolderId:      " << d.rootFolderId << '\n';
   std::cout << "  signatureType:     "
             << (d.signatureType.empty() ? "(none)" : d.signatureType)
-            << std::endl;
+            << '\n';
   std::cout << "  driveKeyDerivation: "
             << (d.driveKeyDerivation.empty() ? "(hkdf)" : d.driveKeyDerivation)
-            << std::endl;
-  std::cout << "  folders:           " << state.folders.size() << std::endl;
-  std::cout << "  files:             " << state.files.size() << std::endl;
+            << '\n';
+  std::cout << "  folders:           " << state.folders.size() << '\n';
+  std::cout << "  files:             " << state.files.size() << '\n';
   return 0;
 }
 /**
@@ -138,8 +138,8 @@ void printFolderTree(const artools::arfs::DriveState &state,
   auto folderIt = state.folders.find(folderId);
   if (folderIt != state.folders.end()) {
     const auto &folder = folderIt->second;
-    std::cout << indent << "[dir]  " << folder.name << std::endl;
-    std::cout << indent << "         id: " << folderId << std::endl;
+    std::cout << indent << "[dir]  " << folder.name << '\n';
+    std::cout << indent << "         id: " << folderId << '\n';
   }
 
   // Print subfolders (children whose parentFolderId == folderId).
@@ -150,10 +150,10 @@ void printFolderTree(const artools::arfs::DriveState &state,
   // Print files in this folder.
   for (const auto &[id, file] : state.files) {
     if (file.parentFolderId == folderId) {
-      std::cout << indent << "[file] " << file.name << std::endl;
-      std::cout << indent << "         id: " << id << std::endl;
-      std::cout << indent << "         size: " << file.size << std::endl;
-      std::cout << indent << "         dataTxId: " << file.dataTxId << std::endl;
+      std::cout << indent << "[file] " << file.name << '\n';
+      std::cout << indent << "         id: " << id << '\n';
+      std::cout << indent << "         size: " << file.size << '\n';
+      std::cout << indent << "         dataTxId: " << file.dataTxId << '\n';
     }
   }
 }
@@ -175,12 +175,12 @@ int cmdListFiles(const artools::wallet::WalletInstance_t &wallet, char **argv,
 
   artools::cli::Options opts;
   addDriveCommonOptions(opts, /*withOwner=*/true);
-  opts.parse(argv, argc, start);
+  opts.parse(argv, argc, artools::types::ArgumentStart(start));
   auto session = openDrive(wallet, idOrName, parseDriveOptions(opts));
   const auto &state = session.state;
 
   if (state.folders.empty() && state.files.empty()) {
-    std::cout << "No files or folders found." << std::endl;
+    std::cout << "No files or folders found." << '\n';
     return 0;
   }
 
@@ -210,7 +210,7 @@ int cmdDownload(const artools::wallet::WalletInstance_t &wallet, char **argv,
   addDriveCommonOptions(opts, /*withOwner=*/true);
   opts.addValue("--out", "a path");
   opts.addFlag("--stdout");
-  opts.parse(argv, argc, start);
+  opts.parse(argv, argc, artools::types::ArgumentStart(start));
 
   auto driveOpts = parseDriveOptions(opts);
   std::string outPath = opts.value("--out");
@@ -241,21 +241,32 @@ int cmdDownload(const artools::wallet::WalletInstance_t &wallet, char **argv,
       fileId = matches[0];
       it = state.files.find(fileId);
     } else if (matches.size() > 1) {
-      std::string msg = "ambiguous file name '" + fileArg +
-                        "': " + std::to_string(matches.size()) +
-                        " files match. Use the file's UUID instead:";
-      for (const auto &id : matches)
-        msg += "\n  " + id + "  " + fileArg;
+      std::string msg = "ambiguous file name '";
+      msg += fileArg;
+      msg += "': ";
+      msg += std::to_string(matches.size());
+      msg += " files match. Use the file's UUID instead:";
+      for (const auto &id : matches) {
+        msg += "\n  ";
+        msg += id;
+        msg += "  ";
+        msg += fileArg;
+      }
       throw std::runtime_error(msg);
     }
   }
   if (it == state.files.end()) {
     // The file was not found. Show the available files to help the user.
-    std::string msg = "file not found: " + fileArg;
+    std::string msg = "file not found: ";
+    msg += fileArg;
     if (!state.files.empty()) {
       msg += "\nAvailable files:";
-      for (const auto &[id, f] : state.files)
-        msg += "\n  " + id + "  " + f.name;
+      for (const auto &[id, f] : state.files) {
+        msg += "\n  ";
+        msg += id;
+        msg += "  ";
+        msg += f.name;
+      }
     }
     throw std::runtime_error(msg);
   }
@@ -273,7 +284,7 @@ int cmdDownload(const artools::wallet::WalletInstance_t &wallet, char **argv,
         std::cout, driveId, fileId, file.dataTxId, file.cipher, file.cipherIv,
         state.drive.signatureType, state.drive.driveKeyDerivation, password);
     if (!std::cout) throw std::runtime_error("write to stdout failed");
-    std::cerr << "Downloaded " << file.name << " to stdout" << std::endl;
+    std::cerr << "Downloaded " << file.name << " to stdout" << '\n';
     return 0;
   }
 
@@ -290,7 +301,7 @@ int cmdDownload(const artools::wallet::WalletInstance_t &wallet, char **argv,
   if (!out) throw std::runtime_error("write failed: " + path);
   out.close();
 
-  std::cout << "Downloaded " << file.name << " to " << path << std::endl;
+  std::cout << "Downloaded " << file.name << " to " << path << '\n';
   return 0;
 }
 /**
@@ -311,7 +322,7 @@ int cmdSync(const artools::wallet::WalletInstance_t &wallet, char **argv,
   artools::cli::Options opts;
   addDriveCommonOptions(opts, /*withOwner=*/true);
   opts.addValue("--cache", "a path");
-  opts.parse(argv, argc, start);
+  opts.parse(argv, argc, artools::types::ArgumentStart(start));
 
   auto driveOpts = parseDriveOptions(opts);
   std::string cachePath = opts.value("--cache");
@@ -338,8 +349,8 @@ int cmdSync(const artools::wallet::WalletInstance_t &wallet, char **argv,
                                               /*sync=*/true, cachePath);
 
   std::cout << "Synced drive " << driveId << ": " << state.folders.size()
-            << " folders, " << state.files.size() << " files" << std::endl;
-  std::cout << "Cache: " << cachePath << std::endl;
+            << " folders, " << state.files.size() << " files" << '\n';
+  std::cout << "Cache: " << cachePath << '\n';
   return 0;
 }
 

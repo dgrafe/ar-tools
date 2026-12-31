@@ -67,7 +67,7 @@ int cmdBalance(const artools::wallet::WalletInstance_t &wallet,
                              artools::protocol::GetBalance::kWinstonPerAR);
                 });
   if (arResult) arBalance = *arResult;
-  std::cout << "AR balance: " << arBalance << " AR" << std::endl;
+  std::cout << "AR balance: " << arBalance << " AR" << '\n';
 
   double turboCredits = 0.0;
   try {
@@ -79,7 +79,7 @@ int cmdBalance(const artools::wallet::WalletInstance_t &wallet,
     // No Turbo account or invalid response: report 0.0 credits.
     turboCredits = 0.0;
   }
-  std::cout << "Turbo balance: " << turboCredits << " credits" << std::endl;
+  std::cout << "Turbo balance: " << turboCredits << " credits" << '\n';
   return 0;
 }
 
@@ -87,7 +87,7 @@ int cmdBalance(const artools::wallet::WalletInstance_t &wallet,
  * @brief Prints the wallet address.
  */
 int cmdAddress(const artools::wallet::WalletInstance_t &wallet) {
-  std::cout << wallet->getWalletAddress() << std::endl;
+  std::cout << wallet->getWalletAddress() << '\n';
   return 0;
 }
 
@@ -113,7 +113,7 @@ int cmdSend(const artools::wallet::WalletInstance_t &wallet, char **argv,
   opts.addValue("--unit");
   opts.addValue("--gateway");
   artools::cli::addWalletSourceOptions(opts);
-  opts.parse(argv, argc, start);
+  opts.parse(argv, argc, artools::types::ArgumentStart(start));
 
   std::string target = opts.value("--target");
   std::string quantityStr = opts.value("--quantity");
@@ -164,8 +164,8 @@ int cmdSend(const artools::wallet::WalletInstance_t &wallet, char **argv,
     throw std::runtime_error("Transaction submission failed");
 
   std::cout << "sent " << quantityWinston << " winston to " << target
-            << std::endl;
-  std::cout << "transaction id: " << tx.getId() << std::endl;
+            << '\n';
+  std::cout << "transaction id: " << tx.getId() << '\n';
   return 0;
 }
 
@@ -190,7 +190,7 @@ int cmdTopUpTurbo(const artools::wallet::WalletInstance_t &wallet, char **argv,
   opts.addValue("--unit");
   opts.addValue("--gateway");
   artools::cli::addWalletSourceOptions(opts);
-  opts.parse(argv, argc, start);
+  opts.parse(argv, argc, artools::types::ArgumentStart(start));
 
   std::string quantityStr = opts.value("--quantity");
   std::string unit = opts.value("--unit", "AR");
@@ -238,9 +238,9 @@ int cmdTopUpTurbo(const artools::wallet::WalletInstance_t &wallet, char **argv,
 
   artools::protocol::TopUpTurbo topUp(*wallet, quantityWinston);
   std::cout << "sent " << quantityWinston << " winston to "
-            << topUp.getTurboAddress() << std::endl;
-  std::cout << "transaction id: " << topUp.getTransactionId() << std::endl;
-  std::cout << "claim: " << topUp.getMessage() << std::endl;
+            << topUp.getTurboAddress() << '\n';
+  std::cout << "transaction id: " << topUp.getTransactionId() << '\n';
+  std::cout << "claim: " << topUp.getMessage() << '\n';
   return 0;
 }
 
@@ -257,7 +257,7 @@ int cmdPaymentAddresses(char **argv, int argc, int start) {
   artools::cli::Options opts;
   opts.addValue("--gateway");
   artools::cli::addWalletSourceOptions(opts);
-  opts.parse(argv, argc, start);
+  opts.parse(argv, argc, artools::types::ArgumentStart(start));
 
   std::string host, port;
   if (opts.has("--gateway"))
@@ -266,12 +266,12 @@ int cmdPaymentAddresses(char **argv, int argc, int start) {
   artools::protocol::GetPaymentAddresses info;
   if (!host.empty()) info = artools::protocol::GetPaymentAddresses(host, port);
 
-  std::cout << "Turbo payment service receive addresses:" << std::endl;
+  std::cout << "Turbo payment service receive addresses:" << '\n';
   for (const auto &[token, address] : info.getAddresses()) {
-    std::cout << "  " << token << ": " << address << std::endl;
+    std::cout << "  " << token << ": " << address << '\n';
   }
   if (!info.getGateway().empty())
-    std::cout << "gateway: " << info.getGateway() << std::endl;
+    std::cout << "gateway: " << info.getGateway() << '\n';
   return 0;
 }
 
@@ -292,7 +292,7 @@ int cmdClaimPayment(char **argv, int argc, int start) {
   opts.addValue("--tx-id");
   opts.addValue("--gateway");
   artools::cli::addWalletSourceOptions(opts);
-  opts.parse(argv, argc, start);
+  opts.parse(argv, argc, artools::types::ArgumentStart(start));
 
   std::string token = opts.value("--token");
   std::string txId = opts.value("--tx-id");
@@ -309,7 +309,7 @@ int cmdClaimPayment(char **argv, int argc, int start) {
   if (!host.empty())
     claim = artools::protocol::ClaimPayment(token, txId, host, port);
 
-  std::cout << "claim: " << claim.getMessage() << std::endl;
+  std::cout << "claim: " << claim.getMessage() << '\n';
   if (!claim.isAccepted())
     return 1;
   return 0;

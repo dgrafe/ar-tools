@@ -15,11 +15,10 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-#include <math.h>
-
 #include <openssl/bio.h>
 #include <openssl/evp.h>
 
+#include "CheckedInt.h"
 #include "crypto/base64.h"
 
 namespace artools {
@@ -38,16 +37,18 @@ namespace crypto {
  * @param deodingInput the base64-encoded string
  * @return             the estimated decoded length in bytes
  */
-static std::uint32_t estimateDecodedLength(const std::string &deodingInput) {
+static std::size_t estimateDecodedLength(const std::string &deodingInput) {
 
-  std::uint32_t paddingLength = 0;
+  std::size_t paddingLength = 0;
 
   if (deodingInput.size() >= 1 && deodingInput.back() == '=')
     paddingLength++;
   if (deodingInput.size() >= 2 && deodingInput[deodingInput.size() - 2] == '=')
     paddingLength++;
 
-  return (std::uint32_t)(0.75 * deodingInput.size() - paddingLength);
+  const std::size_t encoded = deodingInput.size();
+  const std::size_t estimate = (encoded / 4) * 3 + (encoded % 4) * 3 / 4;
+  return estimate > paddingLength ? estimate - paddingLength : 0;
 }
 
 /**
@@ -69,7 +70,7 @@ bool BASE64::encode(const CodingDataType &codingInput,
 
   BIO *bio, *b64;
   FILE *stream;
-  const int encodedSize = 4 * ceil((double)codingInput.size() / 3);
+  const std::size_t encodedSize = ((codingInput.size() + 2) / 3) * 4;
   encodedData.resize(encodedSize +
                      1); // account for the annoying terminating zero
 
@@ -78,7 +79,9 @@ bool BASE64::encode(const CodingDataType &codingInput,
   bio = BIO_new_fp(stream, BIO_NOCLOSE);
   bio = BIO_push(b64, bio);
   BIO_set_flags(bio, BIO_FLAGS_BASE64_NO_NL);
-  BIO_write(bio, codingInput.data(), codingInput.size());
+  const int inputLength =
+      detail::checkedIntSize(codingInput.size(), "BASE64 encode");
+  BIO_write(bio, codingInput.data(), inputLength);
   BIO_flush(bio);
   BIO_free_all(bio);
   fclose(stream);
@@ -113,7 +116,9 @@ bool BASE64::decode(const std::string &decodingInput,
   bio = BIO_new_fp(stream, BIO_NOCLOSE);
   bio = BIO_push(b64, bio);
   BIO_set_flags(bio, BIO_FLAGS_BASE64_NO_NL);
-  BIO_read(bio, decodedData.data(), decodedData.size());
+  const int outputLength =
+      detail::checkedIntSize(decodedData.size(), "BASE64 decode");
+  BIO_read(bio, decodedData.data(), outputLength);
 
   BIO_free_all(bio);
   fclose(stream);

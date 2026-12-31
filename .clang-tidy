@@ -1,0 +1,16 @@
+---
+# Project-wide clang-tidy configuration for POSIX and Windows targets.
+# Enum size reductions do not reduce padded struct sizes on 32-bit targets
+# and would cause unnecessary public API/layout churn.
+Checks: >
+  -*,
+  bugprone-*,
+  clang-analyzer-*,
+  performance-*,
+  portability-*,
+  -performance-enum-size,
+  -portability-avoid-pragma-once
+WarningsAsErrors: ''
+HeaderFilterRegex: '(libartools/(inc|src)|ar-wallet|ar-drive|ar-fuse|tests)/.*'
+FormatStyle: file
+...

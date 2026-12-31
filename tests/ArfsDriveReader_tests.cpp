@@ -43,12 +43,22 @@ std::string makeNode(const std::string &txId, std::uint64_t height,
   std::string tagJson;
   for (const auto &[name, value] : tags) {
     if (!tagJson.empty()) tagJson += ",";
-    tagJson += R"({"name":")" + name + R"(","value":")" + value + "\"}";
+    tagJson += R"({"name":")";
+    tagJson += name;
+    tagJson += R"(","value":")";
+    tagJson += value;
+    tagJson += "\"}";
   }
-  return R"({"cursor":"c","node":{"id":")" + txId +
-         R"(","owner":{"address":"addr"},"block":{"timestamp":)" +
-         std::to_string(timestamp) + R"(,"height":)" + std::to_string(height) +
-         R"(},"tags":[)" + tagJson + "]}}";
+  std::string result = R"({"cursor":"c","node":{"id":")";
+  result += txId;
+  result += R"(","owner":{"address":"addr"},"block":{"timestamp":)";
+  result += std::to_string(timestamp);
+  result += R"(,"height":)";
+  result += std::to_string(height);
+  result += R"(},"tags":[)";
+  result += tagJson;
+  result += "]}}";
+  return result;
 }
 
 } // namespace

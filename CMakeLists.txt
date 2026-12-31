@@ -19,6 +19,88 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   endif()
 endif()
 
+# --- Static analysis (clang-tidy / cppcheck) --------------------------------
+option(ARTOOLS_ENABLE_CLANG_TIDY "Run clang-tidy while compiling" OFF)
+option(ARTOOLS_ENABLE_CPPCHECK "Run cppcheck while compiling" OFF)
+option(ARTOOLS_STATIC_ANALYSIS_WERROR
+       "Treat clang-tidy and cppcheck findings as errors" OFF)
+set(ARTOOLS_CLANG_TIDY_EXTRA_ARGS "" CACHE STRING
+    "Additional semicolon-separated clang-tidy arguments")
+set(ARTOOLS_CPPCHECK_EXTRA_ARGS "" CACHE STRING
+    "Additional semicolon-separated cppcheck arguments")
+
+if((ARTOOLS_ENABLE_CLANG_TIDY OR ARTOOLS_ENABLE_CPPCHECK)
+   AND CMAKE_GENERATOR MATCHES "Visual Studio|Xcode")
+  message(FATAL_ERROR
+    "clang-tidy/cppcheck integration requires the Ninja or a Makefiles "
+    "generator (CMake's <LANG>_CLANG_TIDY/<LANG>_CPPCHECK is not supported "
+    "by the Visual Studio/Xcode generators). On Windows use -G Ninja.")
+endif()
+
+if(ARTOOLS_ENABLE_CLANG_TIDY)
+  find_program(ARTOOLS_CLANG_TIDY_EXECUTABLE
+    NAMES clang-tidy clang-tidy.exe
+    DOC "Path to clang-tidy")
+  if(NOT ARTOOLS_CLANG_TIDY_EXECUTABLE)
+    message(FATAL_ERROR
+      "clang-tidy not found. Install LLVM/clang-tidy or pass "
+      "-DARTOOLS_CLANG_TIDY_EXECUTABLE=/path/to/clang-tidy.")
+  endif()
+  set(CMAKE_CXX_CLANG_TIDY
+    "${ARTOOLS_CLANG_TIDY_EXECUTABLE}"
+    "--config-file=${CMAKE_CURRENT_SOURCE_DIR}/.clang-tidy"
+    "--quiet")
+  if(ARTOOLS_CLANG_TIDY_EXTRA_ARGS)
+    list(APPEND CMAKE_CXX_CLANG_TIDY ${ARTOOLS_CLANG_TIDY_EXTRA_ARGS})
+  endif()
+  if(ARTOOLS_STATIC_ANALYSIS_WERROR)
+    list(APPEND CMAKE_CXX_CLANG_TIDY "--warnings-as-errors=*")
+  endif()
+  message(STATUS "clang-tidy enabled: ${ARTOOLS_CLANG_TIDY_EXECUTABLE}")
+endif()
+
+if(ARTOOLS_ENABLE_CPPCHECK)
+  find_program(ARTOOLS_CPPCHECK_EXECUTABLE
+    NAMES cppcheck cppcheck.exe
+    DOC "Path to cppcheck")
+  if(NOT ARTOOLS_CPPCHECK_EXECUTABLE)
+    message(FATAL_ERROR
+      "cppcheck not found. Install cppcheck or pass "
+      "-DARTOOLS_CPPCHECK_EXECUTABLE=/path/to/cppcheck.")
+  endif()
+  if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    if(WIN32)
+      set(_artools_cppcheck_platform win64)
+    else()
+      set(_artools_cppcheck_platform unix64)
+    endif()
+  else()
+    if(WIN32)
+      set(_artools_cppcheck_platform win32A)
+    else()
+      set(_artools_cppcheck_platform unix32)
+    endif()
+  endif()
+  set(CMAKE_CXX_CPPCHECK
+    "${ARTOOLS_CPPCHECK_EXECUTABLE}"
+    "--std=c++23"
+    "--library=${CMAKE_CURRENT_SOURCE_DIR}/cmake/cppcheck-googletest.cfg"
+    "--enable=warning,style,performance,portability"
+    "--inline-suppr"
+    "--quiet"
+    "--suppress=missingIncludeSystem"
+    "--platform=${_artools_cppcheck_platform}")
+  if(ARTOOLS_CPPCHECK_EXTRA_ARGS)
+    list(APPEND CMAKE_CXX_CPPCHECK ${ARTOOLS_CPPCHECK_EXTRA_ARGS})
+  endif()
+  if(ARTOOLS_STATIC_ANALYSIS_WERROR)
+    list(APPEND CMAKE_CXX_CPPCHECK "--error-exitcode=1")
+  endif()
+  message(STATUS "cppcheck enabled: ${ARTOOLS_CPPCHECK_EXECUTABLE} "
+                  "(${_artools_cppcheck_platform})")
+endif()
+
+
 # --- Dependencies -----------------------------------------------------------
 find_package(OpenSSL 3.0 REQUIRED)
 find_package(GTest REQUIRED)

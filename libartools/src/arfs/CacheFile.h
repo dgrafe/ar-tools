@@ -19,6 +19,8 @@
 
 #include <string>
 
+#include "types.h"
+
 namespace artools {
 namespace arfs {
 namespace detail {
@@ -37,8 +39,9 @@ namespace detail {
  * @param context the caller identifier used in error messages
  * @throws std::runtime_error if locking, writing or renaming fails
  */
-void writeFileAtomic(const std::string &path, const std::string &data,
-                     const std::string &context);
+void writeFileAtomic(const types::FilePath &path,
+                     const types::FileContent &data,
+                     const types::ErrorContext &context);
 
 } // namespace detail
 } // namespace arfs

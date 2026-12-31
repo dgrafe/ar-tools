@@ -147,6 +147,8 @@ ar-tools/
 | **RapidJSON (rapidjson-dev)** | JSON parsing (JWK, ArFS metadata, GraphQL, caches) | header-only; system package preferred, otherwise FetchContent (pinned commit) |
 | **libargon2 (libargon2-dev)** | Argon2id password stretching (ArFS v0.16) | found via pkg-config or `find_library` |
 | **FUSE3 (libfuse3-dev)** | FUSE filesystem for `ar-fuse` (optional) | only built when FUSE3 is available |
+| **clang-tidy** | Static analysis (optional) | POSIX/Windows; use with Ninja or Makefiles generator |
+| **cppcheck** | Static analysis (optional) | POSIX/Windows; use with Ninja or Makefiles generator |
 
 ## Building
 
@@ -172,6 +174,55 @@ The build artifacts are placed in `build/`:
 - `build/ar-drive` – the ArFS drives CLI utility
 - `build/ar-fuse` – the FUSE filesystem CLI utility (only when FUSE3 is available)
 - `build/tests/ar-test` – the test binary
+
+### Static analysis (clang-tidy + cppcheck)
+
+`clang-tidy` and `cppcheck` are integrated into the build for both POSIX and
+Windows targets. CMake's clang-tidy/cppcheck integration requires **Ninja** or
+a **Makefiles** generator (the Visual Studio and Xcode generators are not
+supported by CMake for these tools; on Windows use `-G Ninja`, e.g. from a
+Visual Studio Developer Prompt with MSVC or clang-cl).
+
+```bash
+# POSIX / default generator (must be Ninja or Makefiles)
+cmake --preset analysis
+cmake --build --preset analysis
+
+# Cross-platform preset using Ninja (also works on Windows with MSVC/clang-cl)
+cmake --preset analysis-ninja
+cmake --build --preset analysis-ninja
+
+# Same, treating static-analysis findings as build errors
+cmake --preset analysis-werror
+cmake --build --preset analysis-werror
+```
+
+Manual configuration:
+
+```bash
+cmake -S . -B build-analysis -G Ninja \
+  -DARTOOLS_ENABLE_CLANG_TIDY=ON \
+  -DARTOOLS_ENABLE_CPPCHECK=ON
+cmake --build build-analysis
+```
+
+Options:
+
+- `ARTOOLS_ENABLE_CLANG_TIDY=ON` – run `clang-tidy` during compilation using
+  the project `.clang-tidy` check set
+- `ARTOOLS_ENABLE_CPPCHECK=ON` – run `cppcheck` during compilation with
+  warning/style/performance/portability checks (`--platform=unix64` on POSIX,
+  `--platform=win64` on 64-bit Windows)
+- `ARTOOLS_STATIC_ANALYSIS_WERROR=ON` – fail the build on findings
+  (`clang-tidy --warnings-as-errors=*`, `cppcheck --error-exitcode=1`)
+- `ARTOOLS_CLANG_TIDY_EXECUTABLE` / `ARTOOLS_CPPCHECK_EXECUTABLE` – explicit
+  tool paths if they are not in `PATH`
+- `ARTOOLS_CLANG_TIDY_EXTRA_ARGS` / `ARTOOLS_CPPCHECK_EXTRA_ARGS` –
+  additional semicolon-separated tool arguments
+
+Both tools see the platform-specific source selection from CMake (for example
+`TcpSocketPosix.cpp` on POSIX or `TcpSocketWin32.cpp` on Windows). Inline
+suppressions are supported (`// cppcheck-suppress ...`, `// NOLINT...`).
 
 ## Documentation
 

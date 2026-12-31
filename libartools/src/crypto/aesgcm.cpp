@@ -21,6 +21,8 @@
 
 #include <openssl/evp.h>
 
+#include "CheckedInt.h"
+
 namespace artools {
 namespace crypto {
 
@@ -32,6 +34,10 @@ AESGCM::BinaryContainer_t AESGCM::encrypt(
   if (iv.size() != kIvLength)
     throw std::runtime_error("AESGCM: GCM IV must be 12 bytes");
 
+  constexpr int kIvLen = static_cast<int>(kIvLength);
+  constexpr int kTagLen = static_cast<int>(kTagLength);
+  const int plaintextLen = detail::checkedIntSize(plaintext.size(), "AESGCM");
+
   EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
   if (ctx == nullptr)
     throw std::runtime_error("AESGCM: cipher context creation failed");
@@ -42,8 +48,7 @@ AESGCM::BinaryContainer_t AESGCM::encrypt(
     if (EVP_EncryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) !=
         1)
       break;
-    if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, iv.size(), nullptr) !=
-        1)
+    if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, kIvLen, nullptr) != 1)
       break;
     if (EVP_EncryptInit_ex(ctx, nullptr, nullptr, key.data(), iv.data()) != 1)
       break;
@@ -52,7 +57,7 @@ AESGCM::BinaryContainer_t AESGCM::encrypt(
     out.resize(plaintext.size() + kTagLength);
     int outLen = 0;
     if (EVP_EncryptUpdate(ctx, out.data(), &outLen, plaintext.data(),
-                          plaintext.size()) != 1)
+                          plaintextLen) != 1)
       break;
     int finalLen = 0;
     if (EVP_EncryptFinal_ex(ctx, out.data() + outLen, &finalLen) != 1) break;
@@ -60,7 +65,7 @@ AESGCM::BinaryContainer_t AESGCM::encrypt(
     // Append the authentication tag. The buffer must be large enough to hold
     // the tag before writing it (resize to the full ciphertext+tag length).
     out.resize(outLen + finalLen + kTagLength);
-    if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, kTagLength,
+    if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, kTagLen,
                             out.data() + outLen + finalLen) != 1)
       break;
     ok = true;
@@ -90,6 +95,12 @@ std::string AESGCM::decryptWithAad(const BinaryContainer_t &key,
   if (ciphertext.size() < kTagLength)
     throw std::runtime_error("AESGCM: ciphertext too short (missing tag)");
 
+  constexpr int kIvLen = static_cast<int>(kIvLength);
+  constexpr int kTagLen = static_cast<int>(kTagLength);
+  const std::size_t ctLen = ciphertext.size() - kTagLength;
+  const int aadInputLen = detail::checkedIntSize(aad.size(), "AESGCM");
+  const int ciphertextLen = detail::checkedIntSize(ctLen, "AESGCM");
+
   EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
   if (ctx == nullptr)
     throw std::runtime_error("AESGCM: cipher context creation failed");
@@ -100,8 +111,7 @@ std::string AESGCM::decryptWithAad(const BinaryContainer_t &key,
     if (EVP_DecryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) !=
         1)
       break;
-    if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, iv.size(), nullptr) !=
-        1)
+    if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, kIvLen, nullptr) != 1)
       break;
     if (EVP_DecryptInit_ex(ctx, nullptr, nullptr, key.data(), iv.data()) != 1)
       break;
@@ -109,22 +119,21 @@ std::string AESGCM::decryptWithAad(const BinaryContainer_t &key,
     // Provide the associated data (authenticated, not encrypted).
     if (!aad.empty()) {
       int aadLen = 0;
-      if (EVP_DecryptUpdate(ctx, nullptr, &aadLen, aad.data(), aad.size()) != 1)
+      if (EVP_DecryptUpdate(ctx, nullptr, &aadLen, aad.data(), aadInputLen) != 1)
         break;
     }
 
     // The tag is the last kTagLength bytes of the ciphertext.
-    std::size_t ctLen = ciphertext.size() - kTagLength;
     plaintext.resize(ctLen);
     int outLen = 0;
     if (EVP_DecryptUpdate(ctx,
                           reinterpret_cast<unsigned char *>(plaintext.data()),
-                          &outLen, ciphertext.data(), ctLen) != 1)
+                          &outLen, ciphertext.data(), ciphertextLen) != 1)
       break;
     plaintext.resize(outLen);
 
     const unsigned char *tag = ciphertext.data() + ctLen;
-    if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, kTagLength,
+    if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, kTagLen,
                             const_cast<unsigned char *>(tag)) != 1)
       break;
 

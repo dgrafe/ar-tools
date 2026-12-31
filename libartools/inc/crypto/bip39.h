@@ -68,8 +68,8 @@ public:
    */
   ~BIP39();
 
-  bool initFromMnemonicString(const std::string &mnemonicString,
-                              const std::string &password = "");
+  bool initFromMnemonicString(const types::Mnemonic &mnemonicString,
+                              const types::Password &password = "");
   std::string getMnemonicString() { return _mnemonicString; }
   MnemonicSeedType getMnemonicSeed() { return _mnemonicSeed; }
   RootSeedType getRootSeed() { return _rootSeed; }
@@ -90,8 +90,8 @@ public:
 
 private:
   void createMnemonicSeed();
-  RootSeedType createRootSeed(const std::string &_mnemonicString,
-                              const std::string password);
+  RootSeedType createRootSeed(const types::Mnemonic &_mnemonicString,
+                              const types::Password &password);
   std::uint16_t indexFromWord(const std::string &word);
 
   // --- Deterministic RSA key generation (js-human-crypto-keys replay) ---

@@ -68,7 +68,8 @@ class TLSClient {
 public:
   using BinaryContainer_t = std::vector<std::uint8_t>;
   static constexpr std::size_t SSL_RECORD_SIZE = 16384;
-  static constexpr std::size_t kMaxResponseBytes = 256u * 1024u * 1024u;
+  static constexpr std::size_t kMaxResponseBytes =
+      std::size_t{256} * 1024 * 1024;
 
   struct HttpHeader {
     std::string name;
@@ -145,7 +146,7 @@ public:
    * @param totalTimeout overall deadline for connect, handshake and I/O
    * @throws std::runtime_error if connecting, verification or handshake fails
    */
-  TLSClient(const std::string address, const std::string port,
+  TLSClient(const std::string &address, const std::string &port,
             std::chrono::milliseconds totalTimeout = std::chrono::minutes(5));
 
   /**
@@ -154,7 +155,7 @@ public:
    * @param address the hostname or IP address of the endpoint
    * @throws std::runtime_error if connecting, verification or handshake fails
    */
-  TLSClient(const std::string address) : TLSClient(address, "443") {}
+  TLSClient(const std::string &address) : TLSClient(address, "443") {}
 
   /**
    * @brief Writes raw bytes to the TLS connection.

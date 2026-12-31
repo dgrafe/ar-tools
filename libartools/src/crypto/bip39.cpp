@@ -26,6 +26,7 @@
 #include <openssl/rand.h>
 #include <openssl/sha.h>
 
+#include "CheckedInt.h"
 #include <crypto/bip39.h>
 #include <crypto/sha256.h>
 
@@ -563,8 +564,8 @@ static bool verifyChecksum(const BIP39::MnemonicSeedType &indices) {
  *       mistyped but wordlist-valid mnemonic would otherwise silently derive
  *       a *different* (empty) wallet instead of being rejected.
  */
-bool BIP39::initFromMnemonicString(const std::string &mnemonicString,
-                                   const std::string &password) {
+bool BIP39::initFromMnemonicString(const types::Mnemonic &mnemonicString,
+                                   const types::Password &password) {
 
   std::uint8_t seedIndex = 0;
   std::string delim = " ";
@@ -595,8 +596,8 @@ bool BIP39::initFromMnemonicString(const std::string &mnemonicString,
     return false;
 
   _mnemonicSeed = buf;
-  _mnemonicString = mnemonicString;
-  _rootSeed = createRootSeed(_mnemonicString, password);
+  _mnemonicString = mnemonicString.str();
+  _rootSeed = createRootSeed(mnemonicString, password);
 
   return true;
 }
@@ -656,16 +657,20 @@ std::uint16_t BIP39::indexFromWord(const std::string &word) {
  *       source for the deterministic RSA key derivation (see
  *       getDeterministicRSAKey()).
  */
-BIP39::RootSeedType BIP39::createRootSeed(const std::string &_mnemonicString,
-                                          const std::string password) {
-
-  std::string salt = "mnemonic" + password;
+BIP39::RootSeedType BIP39::createRootSeed(const types::Mnemonic &_mnemonicString,
+                                          const types::Password &password) {
+  const std::string &mnemonicStr = _mnemonicString.str();
+  const std::string &passwordStr = password.str();
+  std::string salt = "mnemonic" + passwordStr;
   RootSeedType digest{};
 
   // A PBKDF2 failure would leave the digest zeroed and therefore derive the
   // wallet from a known constant; treat it as fatal.
-  if (PKCS5_PBKDF2_HMAC(_mnemonicString.data(), _mnemonicString.size(),
-                        (const unsigned char *)salt.data(), salt.size(), 2048,
+  const int mnemonicLen =
+      detail::checkedIntSize(mnemonicStr.size(), "BIP39");
+  const int saltLen = detail::checkedIntSize(salt.size(), "BIP39");
+  if (PKCS5_PBKDF2_HMAC(mnemonicStr.data(), mnemonicLen,
+                        (const unsigned char *)salt.data(), saltLen, 2048,
                         EVP_sha512(), 64,
                         (unsigned char *)digest.data()) != 1)
     throw std::runtime_error(
@@ -770,11 +775,17 @@ public:
    * @param eInt public exponent, e.g. 65537
    * @return     the RSA key components, or an empty RSAKey on failure
    */
-  RSAKey generate(const RootSeedType &seed, int bits, unsigned long eInt) {
+  struct RsaKeyParams {
+    int bits;
+    unsigned long eInt;
+  };
+
+  RSAKey generate(const RootSeedType &seed, const RsaKeyParams &params) {
+    const int bits = params.bits;
     BN_CTX *ctx = BN_CTX_new();
     BIGNUM *e = BN_new(), *p = nullptr, *q = nullptr;
 
-    BN_set_word(e, eInt);
+    BN_set_word(e, params.eInt);
     drbgInit(seed);
 
     for (;;) {
@@ -953,7 +964,7 @@ private:
 #endif
   }
 
-  static bool coprimeWithE(const BIGNUM *p, const BIGNUM *e, BN_CTX *ctx) {
+  static bool coprimeWithE(const BIGNUM *p, BN_CTX *ctx, const BIGNUM *e) {
     BIGNUM *m1 = BN_dup(p), *g = BN_new();
     BN_sub_word(m1, 1);
     BN_gcd(g, m1, e, ctx);
@@ -974,7 +985,7 @@ private:
           break;
         }
         if (isPrime(num, ctx)) {
-          if (coprimeWithE(num, e, ctx)) return num;
+          if (coprimeWithE(num, ctx, e)) return num;
           BN_free(num);
           break;
         }
@@ -1012,7 +1023,7 @@ private:
  bool BIP39::generateRSAKey(RSAKey &key, const RootSeedType &seed, int bits,
                             unsigned long eInt) const {
    RsaKeyGen gen;
-   key = gen.generate(seed, bits, eInt);
+   key = gen.generate(seed, {bits, eInt});
    return !key.n.empty();
 }
 

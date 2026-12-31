@@ -46,13 +46,15 @@ std::vector<std::uint8_t> sha256Concat(
 } // namespace
 
 Argon2idV1::BinaryContainer_t Argon2idV1::stretch(
-    const std::string &password, const std::string &ownerAddress) {
-  if (password.empty())
+    const types::Password &password, const types::OwnerAddress &ownerAddress) {
+  const std::string &passwordStr = password.str();
+  const std::string &ownerStr = ownerAddress.str();
+  if (passwordStr.empty())
     throw std::runtime_error("Argon2idV1: password must not be empty");
 
   // 1. Decode the owner address (43 base64url chars) into its 32 bytes.
   artools::crypto::BASE64url::CodingDataType ownerBytes;
-  if (!artools::crypto::BASE64url::decode(ownerAddress, ownerBytes) ||
+  if (!artools::crypto::BASE64url::decode(ownerStr, ownerBytes) ||
       ownerBytes.size() != 32)
     throw std::runtime_error("Argon2idV1: invalid owner address");
 
@@ -64,8 +66,9 @@ Argon2idV1::BinaryContainer_t Argon2idV1::stretch(
   // 3. stretched = Argon2id(password, salt, m=65536KiB, t=3, p=1), 32 bytes.
   std::vector<std::uint8_t> stretched(kKeyLength);
   int rc = argon2id_hash_raw(
-      kIterations, kMemoryKiB, kParallelism, password.data(), password.size(),
-      salt.data(), salt.size(), stretched.data(), stretched.size());
+      kIterations, kMemoryKiB, kParallelism, passwordStr.data(),
+      passwordStr.size(), salt.data(), salt.size(), stretched.data(),
+      stretched.size());
   if (rc != ARGON2_OK)
     throw std::runtime_error(std::string("Argon2idV1: Argon2id failed: ") +
                              argon2_error_message(rc));
@@ -73,8 +76,8 @@ Argon2idV1::BinaryContainer_t Argon2idV1::stretch(
 }
 
 Argon2idV1::BinaryContainer_t Argon2idV1::deriveKey(
-    const std::string &password, const std::string &ownerAddress,
-    const BinaryContainer_t &signature, const std::string &driveId) {
+    const types::Password &password, const types::OwnerAddress &ownerAddress,
+    const BinaryContainer_t &signature, const types::DriveId &driveId) {
   // 1-3. Compute the stretched value.
   auto stretched = stretch(password, ownerAddress);
 
@@ -90,7 +93,7 @@ Argon2idV1::BinaryContainer_t Argon2idV1::deriveKey(
   const std::string kInfoPrefix = "ArDrive drive key argon2id-v1";
   BinaryContainer_t info(kInfoPrefix.begin(), kInfoPrefix.end());
   // Drive-Id as its 16 raw bytes.
-  auto driveIdBytes = artools::arfs::UUID::toBytes(driveId);
+  auto driveIdBytes = artools::arfs::UUID::toBytes(driveId.str());
   info.insert(info.end(), driveIdBytes.begin(), driveIdBytes.end());
 
   return artools::crypto::HKDF::derive(ikm, salt32, info, kKeyLength);

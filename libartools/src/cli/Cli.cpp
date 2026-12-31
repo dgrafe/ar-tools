@@ -50,7 +50,7 @@ int reportError(const Error &error) {
 }
 
 void printVersion() {
-  std::cout << "ar-tools " ARTOOLS_VERSION << std::endl;
+  std::cout << "ar-tools " ARTOOLS_VERSION << '\n';
 }
 
 int runCli(const std::function<int()> &fn) {

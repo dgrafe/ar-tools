@@ -22,33 +22,42 @@
 #include <openssl/evp.h>
 #include <openssl/kdf.h>
 
+#include "CheckedInt.h"
+
 namespace artools {
 namespace crypto {
 
-HKDF::BinaryContainer_t HKDF::derive(const BinaryContainer_t &ikm,
-                                     const BinaryContainer_t &salt,
-                                     const BinaryContainer_t &info,
+HKDF::BinaryContainer_t HKDF::derive(const types::HkdfIkm &ikm,
+                                     const types::HkdfSalt &salt,
+                                     const types::HkdfInfo &info,
                                      std::size_t length) {
+  const BinaryContainer_t &ikmBytes = ikm.bytes();
+  const BinaryContainer_t &saltBytes = salt.bytes();
+  const BinaryContainer_t &infoBytes = info.bytes();
+
+  // RFC 5869: an empty salt is replaced by a string of HashLen zeros.
+  static const BinaryContainer_t kZeroSalt(32, 0);
+  const BinaryContainer_t &effectiveSalt =
+      saltBytes.empty() ? kZeroSalt : saltBytes;
+  const int saltLen = detail::checkedIntSize(effectiveSalt.size(), "HKDF");
+  const int ikmLen = detail::checkedIntSize(ikmBytes.size(), "HKDF");
+  const int infoLen = detail::checkedIntSize(infoBytes.size(), "HKDF");
 
   EVP_PKEY_CTX *pctx = EVP_PKEY_CTX_new_id(EVP_PKEY_HKDF, nullptr);
   if (pctx == nullptr)
     throw std::runtime_error("HKDF: context creation failed");
-
-  // RFC 5869: an empty salt is replaced by a string of HashLen zeros.
-  static const BinaryContainer_t kZeroSalt(32, 0);
-  const BinaryContainer_t &effectiveSalt = salt.empty() ? kZeroSalt : salt;
 
   BinaryContainer_t key(length, 0);
   bool ok = false;
   do {
     if (EVP_PKEY_derive_init(pctx) <= 0) break;
     if (EVP_PKEY_CTX_set_hkdf_md(pctx, EVP_sha256()) <= 0) break;
-    if (EVP_PKEY_CTX_set1_hkdf_salt(pctx, effectiveSalt.data(),
-                                    effectiveSalt.size()) <= 0)
+    if (EVP_PKEY_CTX_set1_hkdf_salt(pctx, effectiveSalt.data(), saltLen) <= 0)
       break;
-    if (EVP_PKEY_CTX_set1_hkdf_key(pctx, ikm.data(), ikm.size()) <= 0) break;
-    if (!info.empty() &&
-        EVP_PKEY_CTX_add1_hkdf_info(pctx, info.data(), info.size()) <= 0)
+    if (EVP_PKEY_CTX_set1_hkdf_key(pctx, ikmBytes.data(), ikmLen) <= 0)
+      break;
+    if (!infoBytes.empty() &&
+        EVP_PKEY_CTX_add1_hkdf_info(pctx, infoBytes.data(), infoLen) <= 0)
       break;
     size_t keyLen = key.size();
     if (EVP_PKEY_derive(pctx, key.data(), &keyLen) <= 0) break;
@@ -63,13 +72,16 @@ HKDF::BinaryContainer_t HKDF::derive(const BinaryContainer_t &ikm,
   return key;
 }
 
-HKDF::BinaryContainer_t HKDF::derive(const std::string &ikm,
-                                     const std::string &salt,
-                                     const std::string &info,
+HKDF::BinaryContainer_t HKDF::derive(const types::HkdfIkmText &ikm,
+                                     const types::HkdfSaltText &salt,
+                                     const types::HkdfInfoText &info,
                                      std::size_t length) {
-  return derive(BinaryContainer_t(ikm.begin(), ikm.end()),
-                BinaryContainer_t(salt.begin(), salt.end()),
-                BinaryContainer_t(info.begin(), info.end()), length);
+  const std::string &ikmText = ikm.str();
+  const std::string &saltText = salt.str();
+  const std::string &infoText = info.str();
+  return derive(BinaryContainer_t(ikmText.begin(), ikmText.end()),
+                BinaryContainer_t(saltText.begin(), saltText.end()),
+                BinaryContainer_t(infoText.begin(), infoText.end()), length);
 }
 
 } // namespace crypto

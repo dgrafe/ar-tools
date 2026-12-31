@@ -80,7 +80,8 @@ TEST(SecretString, MoveTransfersValue) {
   SecretString source(std::string("s3cr3t"));
   SecretString target(std::move(source));
   EXPECT_EQ(target.str(), "s3cr3t");
-  EXPECT_TRUE(source.empty());
+  // SecretString's move constructor wipes and clears the moved-from value.
+  EXPECT_TRUE(source.empty()); // NOLINT(bugprone-use-after-move)
 }
 
 TEST(SecretString, WipeSecretClearsString) {
@@ -155,7 +156,7 @@ TEST(PasswordOption, ReadsFromFile) {
   char *argv[] = {arg0, arg1, const_cast<char *>(file.path().c_str())};
   Options opts;
   addPasswordOptions(opts);
-  opts.parse(argv, 3, 1);
+  opts.parse(argv, 3, artools::types::ArgumentStart(1));
   EXPECT_EQ(readPasswordOption(opts, "prompt: ").str(), "file-password");
 }
 
@@ -167,7 +168,7 @@ TEST(PasswordOption, ReadsFromStdin) {
   char *argv[] = {arg0, arg1};
   Options opts;
   addPasswordOptions(opts);
-  opts.parse(argv, 2, 1);
+  opts.parse(argv, 2, artools::types::ArgumentStart(1));
   SecretString password = readPasswordOption(opts, "prompt: ");
   std::cin.rdbuf(old);
   EXPECT_EQ(password.str(), "stdin-password");
@@ -183,7 +184,7 @@ TEST(PasswordOption, RejectsConflictingSources) {
                   const_cast<char *>("--password-stdin")};
   Options opts;
   addPasswordOptions(opts);
-  opts.parse(argv, 4, 1);
+  opts.parse(argv, 4, artools::types::ArgumentStart(1));
   EXPECT_THROW(readPasswordOption(opts, "prompt: "), std::runtime_error);
 }
 
@@ -192,7 +193,7 @@ TEST(PasswordOption, AbsentReturnsEmpty) {
   char *argv[] = {arg0};
   Options opts;
   addPasswordOptions(opts);
-  opts.parse(argv, 1, 1);
+  opts.parse(argv, 1, artools::types::ArgumentStart(1));
   EXPECT_TRUE(readPasswordOption(opts, "prompt: ").empty());
 }
 
@@ -204,7 +205,7 @@ TEST(PasswordOption, PromptsWhenFlagGiven) {
   char *argv[] = {arg0, arg1};
   Options opts;
   addPasswordOptions(opts);
-  opts.parse(argv, 2, 1);
+  opts.parse(argv, 2, artools::types::ArgumentStart(1));
   SecretString password = readPasswordOption(opts, "prompt: ");
   std::cin.rdbuf(old);
   EXPECT_EQ(password.str(), "prompted-password");
@@ -217,5 +218,5 @@ TEST(PasswordOption, RejectsInlinePasswordValue) {
   char *argv[] = {arg0, arg1, arg2};
   Options opts;
   addPasswordOptions(opts);
-  EXPECT_THROW(opts.parse(argv, 3, 1), std::runtime_error);
+  EXPECT_THROW(opts.parse(argv, 3, artools::types::ArgumentStart(1)), std::runtime_error);
 }

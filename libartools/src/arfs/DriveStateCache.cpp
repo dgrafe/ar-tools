@@ -293,21 +293,23 @@ DriveState DriveStateCache::load(const std::string &path) {
   return load(path, "");
 }
 
-DriveState DriveStateCache::load(const std::string &path,
-                                 const std::string &password) {
-  std::ifstream in(path, std::ios::binary);
+DriveState DriveStateCache::load(const types::CachePath &path,
+                                 const types::Password &password) {
+  const std::string &pathStr = path.str();
+  const std::string &passwordStr = password.str();
+  std::ifstream in(pathStr, std::ios::binary);
   if (!in) return DriveState{}; // file does not exist
   std::string data((std::istreambuf_iterator<char>(in)),
                    std::istreambuf_iterator<char>());
 
-  if (!password.empty() && data.size() >= 12 + 16) {
+  if (!passwordStr.empty() && data.size() >= 12 + 16) {
     // Encrypted format: IV (12 bytes) || ciphertext || tag (16 bytes).
     artools::crypto::AESGCM::BinaryContainer_t iv(data.begin(),
                                                   data.begin() + 12);
     artools::crypto::AESGCM::BinaryContainer_t cipher(
         data.begin() + 12, data.end());
     try {
-      auto key = cacheKey(password);
+      auto key = cacheKey(passwordStr);
       auto plain = artools::crypto::AESGCM::decrypt(key, iv, cipher);
       return fromJson(std::string(plain.begin(), plain.end()));
     } catch (const std::exception &) {

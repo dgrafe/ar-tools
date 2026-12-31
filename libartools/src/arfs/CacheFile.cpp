@@ -92,19 +92,23 @@ void syncParentDirectory(const std::filesystem::path &target) {
 
 } // namespace
 
-void writeFileAtomic(const std::string &path, const std::string &data,
-                     const std::string &context) {
+void writeFileAtomic(const types::FilePath &path,
+                     const types::FileContent &data,
+                     const types::ErrorContext &context) {
+  const std::string &pathStr = path.str();
+  const std::string &dataStr = data.str();
+  const std::string &contextStr = context.str();
   // Serialize concurrent writers across processes with an exclusive flock on
   // a sidecar lock file. The lock is held until the rename has completed.
-  const std::string lockPath = path + ".lock";
+  const std::string lockPath = pathStr + ".lock";
   ScopedFd lockFd(::open(lockPath.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600));
   if (lockFd.get() < 0)
-    throw std::runtime_error(errorMessage(context, "cannot open lock file",
+    throw std::runtime_error(errorMessage(contextStr, "cannot open lock file",
                                           lockPath));
 
   while (::flock(lockFd.get(), LOCK_EX) != 0) {
     if (errno == EINTR) continue;
-    throw std::runtime_error(errorMessage(context, "cannot lock file",
+    throw std::runtime_error(errorMessage(contextStr, "cannot lock file",
                                           lockPath));
   }
 
@@ -112,38 +116,38 @@ void writeFileAtomic(const std::string &path, const std::string &data,
   // rename is atomic. O_TRUNC reuses a stale temp file from a crashed process
   // with the same pid; the mode is applied at creation and re-asserted via
   // fchmod so the payload is never readable by group/others.
-  const std::string tmpPath = path + ".tmp." + std::to_string(::getpid());
+  const std::string tmpPath = pathStr + ".tmp." + std::to_string(::getpid());
   const int flags = O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC;
   ScopedFd tmpFd(::open(tmpPath.c_str(), flags, 0600));
   if (tmpFd.get() < 0)
-    throw std::runtime_error(errorMessage(context, "cannot open file",
+    throw std::runtime_error(errorMessage(contextStr, "cannot open file",
                                           tmpPath));
   TempFileGuard cleanup(tmpPath);
 
   if (::fchmod(tmpFd.get(), 0600) != 0)
-    throw std::runtime_error(errorMessage(context, "cannot set permissions",
+    throw std::runtime_error(errorMessage(contextStr, "cannot set permissions",
                                           tmpPath));
 
   std::size_t offset = 0;
-  while (offset < data.size()) {
+  while (offset < dataStr.size()) {
     const ssize_t written =
-        ::write(tmpFd.get(), data.data() + offset, data.size() - offset);
+        ::write(tmpFd.get(), dataStr.data() + offset, dataStr.size() - offset);
     if (written < 0) {
       if (errno == EINTR) continue;
-      throw std::runtime_error(errorMessage(context, "write failed", tmpPath));
+      throw std::runtime_error(errorMessage(contextStr, "write failed", tmpPath));
     }
     offset += static_cast<std::size_t>(written);
   }
 
   if (::fsync(tmpFd.get()) != 0)
-    throw std::runtime_error(errorMessage(context, "fsync failed", tmpPath));
+    throw std::runtime_error(errorMessage(contextStr, "fsync failed", tmpPath));
   tmpFd.close();
 
-  if (::rename(tmpPath.c_str(), path.c_str()) != 0)
-    throw std::runtime_error(errorMessage(context, "rename failed", path));
+  if (::rename(tmpPath.c_str(), pathStr.c_str()) != 0)
+    throw std::runtime_error(errorMessage(contextStr, "rename failed", pathStr));
 
   cleanup.dismiss();
-  syncParentDirectory(std::filesystem::path(path));
+  syncParentDirectory(std::filesystem::path(pathStr));
 }
 
 } // namespace detail

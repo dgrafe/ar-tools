@@ -52,7 +52,7 @@ public:
    * @param host the upload service hostname
    * @param port the upload service port as a string
    */
-  TurboUpload(const std::string &host, const std::string &port);
+  TurboUpload(const types::Host &host, const types::Port &port);
 
   /**
    * @brief Uploads a signed DataItem to Turbo.

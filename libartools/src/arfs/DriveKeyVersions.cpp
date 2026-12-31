@@ -49,9 +49,9 @@ void appendUuid(DriveKeyVersions::BinaryContainer_t &out,
 } // namespace
 
 DriveKeyVersions::BinaryContainer_t DriveKeyVersions::deriveKey(
-    const std::string &password, const std::string &ownerAddress,
-    const BinaryContainer_t &signature, const std::string &driveId,
-    const std::string &driveKeyId) {
+    const types::Password &password, const types::OwnerAddress &ownerAddress,
+    const BinaryContainer_t &signature, const types::DriveId &driveId,
+    const types::DriveKeyId &driveKeyId) {
   // stretched = Argon2id(password, salt, m=65536KiB, t=3, p=1), 32 bytes.
   auto stretched = artools::crypto::Argon2idV1::stretch(password, ownerAddress);
 
@@ -67,15 +67,15 @@ DriveKeyVersions::BinaryContainer_t DriveKeyVersions::deriveKey(
   BinaryContainer_t salt32(32, 0);
   const std::string kInfoPrefix = "ArDrive drive key version argon2id-v1";
   BinaryContainer_t info(kInfoPrefix.begin(), kInfoPrefix.end());
-  appendUuid(info, driveId);
-  appendUuid(info, driveKeyId);
+  appendUuid(info, driveId.str());
+  appendUuid(info, driveKeyId.str());
 
   return artools::crypto::HKDF::derive(ikm, salt32, info, 32);
 }
 
 DriveKeyRecord DriveKeyVersions::decryptRecord(
-    const BinaryContainer_t &key, const std::string &cipherIv,
-    const std::string &driveId, const std::string &driveKeyId,
+    const BinaryContainer_t &key, const types::CipherIv &cipherIv,
+    const types::DriveId &driveId, const types::DriveKeyId &driveKeyId,
     const BinaryContainer_t &data) {
   if (data.size() > kMaxRecordSize)
     throw std::runtime_error("DriveKeyVersions: record data exceeds 1 MiB");
@@ -89,12 +89,12 @@ DriveKeyRecord DriveKeyVersions::decryptRecord(
 
   // AAD = "ArDrive drive key record v1" || Drive-Id-16B || Drive-Key-Id-16B.
   BinaryContainer_t aad(kRecordInfo.begin(), kRecordInfo.end());
-  appendUuid(aad, driveId);
-  appendUuid(aad, driveKeyId);
+  appendUuid(aad, driveId.str());
+  appendUuid(aad, driveKeyId.str());
 
   // Decode the IV.
   artools::crypto::BASE64url::CodingDataType ivBytes;
-  artools::crypto::BASE64url::decode(cipherIv, ivBytes);
+  artools::crypto::BASE64url::decode(cipherIv.str(), ivBytes);
 
   // Decrypt: plain = length(4B BE) || JSON || zeros.
   std::string plain = artools::crypto::AESGCM::decryptWithAad(

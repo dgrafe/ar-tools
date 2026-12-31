@@ -44,7 +44,7 @@ loadWalletResult(char **argv, int argc, int start,
     addWalletSourceOptions(opts);
     for (const auto &spec : options.extraOptions) opts.add(spec);
     opts.allowPositionals(options.allowPositionals);
-    opts.parse(argv, argc, start, "unknown global option");
+    opts.parse(argv, argc, artools::types::ArgumentStart(start), "unknown global option");
 
     const int mnemonicSources =
         static_cast<int>(opts.has("--mnemonic")) +

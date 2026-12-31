@@ -19,6 +19,7 @@
 
 #include <string>
 
+#include "types.h"
 #include "arfs/DriveReader.h"
 
 namespace artools {
@@ -101,8 +102,8 @@ public:
    * @param password the password used to derive the encryption key
    * @return         the loaded drive state
    */
-  static DriveState load(const std::string &path,
-                         const std::string &password);
+  static DriveState load(const types::CachePath &path,
+                         const types::Password &password);
 };
 
 } // namespace arfs

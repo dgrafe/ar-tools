@@ -45,9 +45,9 @@ public:
    * @return       the derived key
    * @throws std::runtime_error if key derivation fails
    */
-  static BinaryContainer_t derive(const BinaryContainer_t &ikm,
-                                  const BinaryContainer_t &salt,
-                                  const BinaryContainer_t &info,
+  static BinaryContainer_t derive(const types::HkdfIkm &ikm,
+                                  const types::HkdfSalt &salt,
+                                  const types::HkdfInfo &info,
                                   std::size_t length);
 
   /**
@@ -62,9 +62,9 @@ public:
    * @return       the derived key
    * @throws std::runtime_error if key derivation fails
    */
-  static BinaryContainer_t derive(const std::string &ikm,
-                                  const std::string &salt,
-                                  const std::string &info,
+  static BinaryContainer_t derive(const types::HkdfIkmText &ikm,
+                                  const types::HkdfSaltText &salt,
+                                  const types::HkdfInfoText &info,
                                   std::size_t length);
 };
 

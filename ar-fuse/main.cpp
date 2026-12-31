@@ -88,7 +88,7 @@ int cmdMount(const artools::wallet::WalletInstance_t &wallet, char **argv,
   opts.addValue("--gateway");
   opts.addValue("--buffer", "a path");
   artools::cli::addWalletSourceOptions(opts);
-  opts.parse(argv, argc, start);
+  opts.parse(argv, argc, artools::types::ArgumentStart(start));
 
   auto password =
       artools::cli::readPasswordOption(opts, "Enter drive password: ");
@@ -163,8 +163,8 @@ int cmdMount(const artools::wallet::WalletInstance_t &wallet, char **argv,
   c->bufferDir = bufferDir;
 
   std::cout << "Mounting drive " << driveId << " (" << c->state.drive.name
-            << ") at " << mountpoint << std::endl;
-  std::cout << "Buffer: " << bufferDir << std::endl;
+            << ") at " << mountpoint << '\n';
+  std::cout << "Buffer: " << bufferDir << '\n';
 
   // Run the FUSE event loop. We use the low-level fuse_new/fuse_mount API so
   // we can pass our context as private_data. fuse_new parses only the option

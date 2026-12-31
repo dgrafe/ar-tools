@@ -17,12 +17,20 @@
 
 #include <gtest/gtest.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+#endif
 
 #include <openssl/err.h>
 #include <openssl/ssl.h>
@@ -34,10 +42,10 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "transport/TLSClient.h"
@@ -59,6 +67,83 @@ std::string fixturePath(const char *name) {
   return (binDir / "fixtures" / "tls" / name).string();
 }
 
+#ifdef _WIN32
+using SocketHandle = SOCKET;
+using SocketLength = int;
+constexpr SocketHandle kInvalidSocket = INVALID_SOCKET;
+#else
+using SocketHandle = int;
+using SocketLength = socklen_t;
+constexpr SocketHandle kInvalidSocket = -1;
+#endif
+
+void ensureSocketRuntime() {
+#ifdef _WIN32
+  static const int result = [] {
+    WSADATA data{};
+    return ::WSAStartup(MAKEWORD(2, 2), &data);
+  }();
+  if (result != 0)
+    throw std::runtime_error("server: WSAStartup failed");
+#endif
+}
+
+void closeSocket(SocketHandle fd) {
+#ifdef _WIN32
+  ::closesocket(fd);
+#else
+  ::close(fd);
+#endif
+}
+
+void setEnvVar(const char *name, const char *value) {
+#ifdef _WIN32
+  if (_putenv_s(name, value) != 0)
+    throw std::runtime_error("failed to set environment variable");
+#else
+  if (::setenv(name, value, 1) != 0)
+    throw std::runtime_error("failed to set environment variable");
+#endif
+}
+
+void clearEnvVar(const char *name) {
+#ifdef _WIN32
+  _putenv_s(name, "");
+#else
+  ::unsetenv(name);
+#endif
+}
+
+bool waitReadable(SocketHandle fd, std::chrono::seconds timeoutSeconds) {
+  fd_set readfds;
+  FD_ZERO(&readfds);
+  FD_SET(fd, &readfds);
+  timeval timeout{static_cast<decltype(timeout.tv_sec)>(timeoutSeconds.count()), 0};
+#ifdef _WIN32
+  return ::select(0, &readfds, nullptr, nullptr, &timeout) > 0;
+#else
+  return ::select(fd + 1, &readfds, nullptr, nullptr, &timeout) > 0;
+#endif
+}
+
+bool setSocketTimeout(SocketHandle fd, std::chrono::milliseconds timeoutMs,
+                      int option) {
+  const long long milliseconds = timeoutMs.count();
+#ifdef _WIN32
+  const DWORD timeout = static_cast<DWORD>(milliseconds);
+  return ::setsockopt(fd, SOL_SOCKET, option,
+                      reinterpret_cast<const char *>(&timeout),
+                      static_cast<SocketLength>(sizeof(timeout))) == 0;
+#else
+  timeval timeout{};
+  timeout.tv_sec = static_cast<decltype(timeout.tv_sec)>(milliseconds / 1000);
+  timeout.tv_usec = static_cast<decltype(timeout.tv_usec)>(
+                        milliseconds % 1000) * 1000;
+  return ::setsockopt(fd, SOL_SOCKET, option, &timeout,
+                      static_cast<SocketLength>(sizeof(timeout))) == 0;
+#endif
+}
+
 class LocalTlsServer {
 public:
   LocalTlsServer(std::string certPath, std::string keyPath,
@@ -69,6 +154,7 @@ public:
         responseChunks_(std::move(responseChunks)),
         cleanShutdown_(cleanShutdown),
         responseDelayMs_(responseDelayMs) {
+    ensureSocketRuntime();
     ctx_ = SSL_CTX_new(TLS_server_method());
     if (ctx_ == nullptr)
       throw std::runtime_error("server: SSL_CTX_new failed");
@@ -82,32 +168,34 @@ public:
     }
 
     listenFd_ = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (listenFd_ < 0) {
+    if (listenFd_ == kInvalidSocket) {
       SSL_CTX_free(ctx_);
       ctx_ = nullptr;
       throw std::runtime_error("server: socket failed");
     }
     int yes = 1;
-    ::setsockopt(listenFd_, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    ::setsockopt(listenFd_, SOL_SOCKET, SO_REUSEADDR,
+                 reinterpret_cast<const char *>(&yes),
+                 static_cast<SocketLength>(sizeof(yes)));
 
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = 0;
-    if (::bind(listenFd_, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) !=
-            0 ||
+    if (::bind(listenFd_, reinterpret_cast<sockaddr *>(&addr),
+               static_cast<SocketLength>(sizeof(addr))) != 0 ||
         ::listen(listenFd_, 1) != 0) {
-      ::close(listenFd_);
-      listenFd_ = -1;
+      closeSocket(listenFd_);
+      listenFd_ = kInvalidSocket;
       SSL_CTX_free(ctx_);
       ctx_ = nullptr;
       throw std::runtime_error("server: bind/listen failed");
     }
-    socklen_t addrLen = sizeof(addr);
+    SocketLength addrLen = sizeof(addr);
     if (::getsockname(listenFd_, reinterpret_cast<sockaddr *>(&addr),
                       &addrLen) != 0) {
-      ::close(listenFd_);
-      listenFd_ = -1;
+      closeSocket(listenFd_);
+      listenFd_ = kInvalidSocket;
       SSL_CTX_free(ctx_);
       ctx_ = nullptr;
       throw std::runtime_error("server: getsockname failed");
@@ -118,7 +206,7 @@ public:
 
   ~LocalTlsServer() {
     finish();
-    if (listenFd_ >= 0) ::close(listenFd_);
+    if (listenFd_ != kInvalidSocket) closeSocket(listenFd_);
     if (ctx_ != nullptr) SSL_CTX_free(ctx_);
   }
 
@@ -142,37 +230,34 @@ private:
   }
 
   void run() {
-    fd_set readfds;
-    FD_ZERO(&readfds);
-    FD_SET(listenFd_, &readfds);
-    timeval timeout{5, 0};
-    const int ready =
-        ::select(listenFd_ + 1, &readfds, nullptr, nullptr, &timeout);
-    if (ready <= 0) {
+    if (!waitReadable(listenFd_, std::chrono::seconds(5))) {
       error_ = "accept timed out";
       return;
     }
-    const int clientFd = ::accept(listenFd_, nullptr, nullptr);
-    if (clientFd < 0) {
+    const SocketHandle clientFd = ::accept(listenFd_, nullptr, nullptr);
+    if (clientFd == kInvalidSocket) {
       error_ = "accept failed";
       return;
     }
-    timeval ioTimeout{5, 0};
-    ::setsockopt(clientFd, SOL_SOCKET, SO_RCVTIMEO, &ioTimeout,
-                 sizeof(ioTimeout));
-    ::setsockopt(clientFd, SOL_SOCKET, SO_SNDTIMEO, &ioTimeout,
-                 sizeof(ioTimeout));
+    if (!setSocketTimeout(clientFd, std::chrono::milliseconds(5000),
+                          SO_RCVTIMEO) ||
+        !setSocketTimeout(clientFd, std::chrono::milliseconds(5000),
+                          SO_SNDTIMEO)) {
+      closeSocket(clientFd);
+      setError("setsockopt timeout failed");
+      return;
+    }
 
     SSL *ssl = SSL_new(ctx_);
     if (ssl == nullptr) {
-      ::close(clientFd);
+      closeSocket(clientFd);
       setError("SSL_new failed");
       return;
     }
-    BIO *bio = BIO_new_socket(clientFd, BIO_CLOSE);
+    BIO *bio = BIO_new_socket(static_cast<int>(clientFd), BIO_CLOSE);
     if (bio == nullptr) {
       SSL_free(ssl);
-      ::close(clientFd);
+      closeSocket(clientFd);
       setError("BIO_new_socket failed");
       return;
     }
@@ -208,7 +293,7 @@ private:
   bool readRequest(SSL *ssl) {
     char buf[4096];
     while (request_.find("\r\n\r\n") == std::string::npos &&
-           request_.size() < 1024 * 1024) {
+           request_.size() < std::size_t{1024} * 1024) {
       const int n = SSL_read(ssl, buf, sizeof(buf));
       if (n <= 0) return false;
       request_.append(buf, static_cast<std::size_t>(n));
@@ -262,7 +347,7 @@ private:
   bool cleanShutdown_ = true;
   int responseDelayMs_ = 0;
   SSL_CTX *ctx_ = nullptr;
-  int listenFd_ = -1;
+  SocketHandle listenFd_ = kInvalidSocket;
   int port_ = 0;
   std::thread thread_;
   std::string request_;
@@ -305,24 +390,28 @@ TEST(TLSClientParsing, BuildHttpRequestCentralizedAndValidated) {
 class TlsTest : public ::testing::Test {
 protected:
   void SetUp() override {
+#ifdef SIGPIPE
     oldSigpipe_ = std::signal(SIGPIPE, SIG_IGN);
+#endif
     const char *oldFile = std::getenv("SSL_CERT_FILE");
     if (oldFile != nullptr) {
       hadCertFile_ = true;
       oldCertFile_ = oldFile;
     }
     const std::string ca = fixturePath("ca.pem");
-    ::setenv("SSL_CERT_FILE", ca.c_str(), 1);
+    setEnvVar("SSL_CERT_FILE", ca.c_str());
   }
 
   void TearDown() override {
     if (hadCertFile_) {
-      ::setenv("SSL_CERT_FILE", oldCertFile_.c_str(), 1);
+      setEnvVar("SSL_CERT_FILE", oldCertFile_.c_str());
     } else {
-      ::unsetenv("SSL_CERT_FILE");
+      clearEnvVar("SSL_CERT_FILE");
     }
+#ifdef SIGPIPE
     if (oldSigpipe_ != SIG_ERR)
       std::signal(SIGPIPE, oldSigpipe_);
+#endif
   }
 
   std::string localhostCert() { return fixturePath("server-localhost.pem"); }
@@ -333,8 +422,10 @@ protected:
 private:
   bool hadCertFile_ = false;
   std::string oldCertFile_;
+#ifdef SIGPIPE
   using SigHandler = void (*)(int);
   SigHandler oldSigpipe_ = SIG_DFL;
+#endif
 };
 
 TEST(TLSClientParsing, ExtractPayloadContentLengthCaseInsensitive) {
@@ -626,27 +717,33 @@ TEST_F(TlsTest, StreamDecodedChunkedBodyWithoutBuffering) {
 }
 
 TEST_F(TlsTest, ConnectionRefusedFailsFast) {
-  int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-  ASSERT_GE(fd, 0);
+  ensureSocketRuntime();
+  SocketHandle fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  ASSERT_NE(fd, kInvalidSocket);
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
   addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   addr.sin_port = 0;
-  ASSERT_EQ(::bind(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)), 0);
-  socklen_t len = sizeof(addr);
+  ASSERT_EQ(::bind(fd, reinterpret_cast<sockaddr *>(&addr),
+                   static_cast<SocketLength>(sizeof(addr))),
+            0);
+  SocketLength len = sizeof(addr);
   ASSERT_EQ(::getsockname(fd, reinterpret_cast<sockaddr *>(&addr), &len), 0);
   const int port = ntohs(addr.sin_port);
-  ::close(fd);
+  closeSocket(fd);
 
   const auto start = std::chrono::steady_clock::now();
+  bool failed = false;
   try {
     TLSClient client("127.0.0.1", std::to_string(port));
-    FAIL() << "expected connection failure";
+    (void)client;
   } catch (const std::runtime_error &e) {
+    failed = true;
     EXPECT_NE(std::string(e.what()).find("Connection failed"),
               std::string::npos);
   }
   const auto elapsed = std::chrono::steady_clock::now() - start;
+  EXPECT_TRUE(failed) << "expected connection failure";
   EXPECT_LT(elapsed, std::chrono::seconds(2));
 }
 
@@ -660,14 +757,16 @@ TEST_F(TlsTest, EnforcesOverallDeadline) {
   request.host = "127.0.0.1";
   request.path = "/slow";
   const auto start = std::chrono::steady_clock::now();
+  bool timedOut = false;
   try {
     client.exchange(request);
-    FAIL() << "expected timeout";
   } catch (const std::runtime_error &e) {
+    timedOut = true;
     EXPECT_NE(std::string(e.what()).find("timeout"), std::string::npos)
         << e.what();
   }
   const auto elapsed = std::chrono::steady_clock::now() - start;
+  EXPECT_TRUE(timedOut) << "expected timeout";
   EXPECT_GE(elapsed, std::chrono::milliseconds(100));
   EXPECT_LT(elapsed, std::chrono::seconds(2));
 }

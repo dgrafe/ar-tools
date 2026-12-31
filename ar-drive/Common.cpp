@@ -50,10 +50,11 @@ namespace artools::ardrive {
  * @param privacy the drive's privacy ("public" or "private")
  * @return        the display name
  */
-std::string displayDriveName(const std::string &name,
-                             const std::string &privacy) {
-  if (!name.empty()) return name;
-  if (privacy == "private") return "(encrypted)";
+std::string displayDriveName(const artools::types::DriveName &name,
+                             const artools::types::DrivePrivacy &privacy) {
+  const std::string &nameStr = name.str();
+  if (!nameStr.empty()) return nameStr;
+  if (privacy.str() == "private") return "(encrypted)";
   return "(unnamed)";
 }
 
@@ -190,21 +191,24 @@ std::string resolveOwnerAddress(
  * @throws std::runtime_error if the name cannot be resolved
  */
 std::string resolveDriveId(const artools::wallet::WalletInstance_t &wallet,
-                           const std::string &gateway,
-                           const std::string &password,
-                           const std::string &idOrName,
-                           const std::string &owner) {
+                           const artools::types::Gateway &gateway,
+                           const artools::types::Password &password,
+                           const artools::types::NameOrId &idOrName,
+                           const artools::types::OwnerAddress &owner) {
+  const std::string &gatewayStr = gateway.str();
+  const std::string &idName = idOrName.str();
+  const std::string &ownerStr = owner.str();
   // If it looks like a UUID, use it directly.
-  if (artools::arfs::UUID::isValid(idOrName)) return idOrName;
+  if (artools::arfs::UUID::isValid(idName)) return idName;
 
-  const std::string address = resolveOwnerAddress(wallet, owner);
-  auto drives = makeDrives(wallet, gateway);
+  const std::string address = resolveOwnerAddress(wallet, ownerStr);
+  auto drives = makeDrives(wallet, gatewayStr);
 
   auto list = drives.listDrives(address, password);
   for (const auto &d : list) {
-    if (d.name == idOrName) return d.driveId;
+    if (d.name == idName) return d.driveId;
   }
-  throw std::runtime_error("no drive found with name: " + idOrName);
+  throw std::runtime_error("no drive found with name: " + idName);
 }
 
 /**
@@ -222,9 +226,10 @@ std::string resolveDriveId(const artools::wallet::WalletInstance_t &wallet,
  */
 artools::arfs::DriveState loadDriveState(
     const artools::wallet::WalletInstance_t &wallet,
-    const std::string &gateway, const std::string &driveId,
-    const std::string &password) {
-  const auto endpoint = resolveGateway(gateway);
+    const artools::types::Gateway &gateway,
+    const artools::types::DriveId &driveId,
+    const artools::types::Password &password) {
+  const auto endpoint = resolveGateway(gateway.str());
   std::string cacheDir = artools::cli::defaultCacheDir();
 
   artools::crypto::PEM walletPem;

@@ -30,18 +30,18 @@ namespace artools {
 namespace arfs {
 
 std::string signDriveKey(const artools::crypto::PEM &wallet,
-                         const std::string &driveId,
-                         const std::string &signatureType) {
+                         const types::DriveId &driveId,
+                         const types::SignatureType &signatureType) {
   // 1. Build the signing key: "drive" || driveIdBytes.
   artools::crypto::PEM::BinaryContainer_t signingKey;
   const std::string kDrivePrefix = "drive";
   signingKey.insert(signingKey.end(), kDrivePrefix.begin(), kDrivePrefix.end());
-  auto driveIdBytes = artools::arfs::UUID::toBytes(driveId);
+  auto driveIdBytes = artools::arfs::UUID::toBytes(driveId.str());
   signingKey.insert(signingKey.end(), driveIdBytes.begin(), driveIdBytes.end());
 
   // 2. Sign the signing key.
   std::string signature;
-  if (signatureType == "2") {
+  if (signatureType.str() == "2") {
     auto owner = wallet.get_n();
     auto digest = ANS104::getSignatureData(
         "1", owner, {}, {}, {{"Action", "Drive-Signature-V2"}}, signingKey);
@@ -55,9 +55,12 @@ std::string signDriveKey(const artools::crypto::PEM &wallet,
 }
 
 std::vector<artools::crypto::HKDF::BinaryContainer_t> deriveDriveKeys(
-    const artools::crypto::PEM &wallet, const std::string &driveId,
-    const std::string &signatureType, const std::string &driveKeyDerivation,
-    const std::string &password) {
+    const artools::crypto::PEM &wallet, const types::DriveId &driveId,
+    const types::SignatureType &signatureType,
+    const types::DriveKeyDerivation &driveKeyDerivation,
+    const types::Password &password) {
+  const std::string &passwordStr = password.str();
+  const std::string &derivationStr = driveKeyDerivation.str();
   // 1. Sign the drive signing key.
   std::string signature = signDriveKey(wallet, driveId, signatureType);
 
@@ -76,9 +79,9 @@ std::vector<artools::crypto::HKDF::BinaryContainer_t> deriveDriveKeys(
   auto deriveWithPassword = [&](const std::string &pw,
                                 const artools::crypto::HKDF::BinaryContainer_t
                                     &salt) {
-    if (driveKeyDerivation == tags::kDriveKeyDerivationArgon2idV1) {
+    if (derivationStr == tags::kDriveKeyDerivationArgon2idV1) {
       // Argon2id-v1 requires Signature-Type 2.
-      if (signatureType != tags::kSignatureType2)
+      if (signatureType.str() != tags::kSignatureType2)
         throw std::runtime_error(
             "DriveKey: argon2id-v1 requires Signature-Type 2");
       // The owner address is the base64url-encoded SHA-256 of the RSA modulus.
@@ -104,12 +107,12 @@ std::vector<artools::crypto::HKDF::BinaryContainer_t> deriveDriveKeys(
 
   // Canonical password form first, for both salts.
   std::vector<artools::crypto::HKDF::BinaryContainer_t> keys;
-  keys.push_back(deriveWithPassword(password, salt1));
-  keys.push_back(deriveWithPassword(password, saltEmpty));
+  keys.push_back(deriveWithPassword(passwordStr, salt1));
+  keys.push_back(deriveWithPassword(passwordStr, saltEmpty));
 
   // If the password has any non-ASCII byte, also try the double-encoded form.
   bool hasNonAscii = false;
-  for (unsigned char c : password) {
+  for (unsigned char c : passwordStr) {
     if (c >= 0x80) {
       hasNonAscii = true;
       break;
@@ -119,7 +122,7 @@ std::vector<artools::crypto::HKDF::BinaryContainer_t> deriveDriveKeys(
     // Double-encode: read the UTF-8 bytes as one character per byte (Latin-1)
     // and encode that string as UTF-8 again.
     std::string doubleEncoded;
-    for (unsigned char c : password) {
+    for (unsigned char c : passwordStr) {
       if (c < 0x80) {
         doubleEncoded.push_back(static_cast<char>(c));
       } else {
@@ -127,7 +130,7 @@ std::vector<artools::crypto::HKDF::BinaryContainer_t> deriveDriveKeys(
         doubleEncoded.push_back(static_cast<char>(0x80 | (c & 0x3F)));
       }
     }
-    if (doubleEncoded != password) {
+    if (doubleEncoded != passwordStr) {
       keys.push_back(deriveWithPassword(doubleEncoded, salt1));
       keys.push_back(deriveWithPassword(doubleEncoded, saltEmpty));
     }

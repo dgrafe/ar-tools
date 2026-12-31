@@ -46,7 +46,7 @@ void parseOutOptions(char **argv, int argc, int start, std::string &outPath,
   artools::cli::Options opts;
   opts.addValue("--out", "a file path");
   opts.addFlag("--force");
-  opts.parse(argv, argc, start);
+  opts.parse(argv, argc, artools::types::ArgumentStart(start));
   outPath = opts.value("--out");
   force = opts.has("--force");
   if (outPath.empty())
@@ -83,9 +83,9 @@ int cmdCreatePem(char **argv, int argc, int start) {
   if (!wallet->getPEM().exportAsFile(outPath))
     throw std::runtime_error("Failed to export wallet to '" + outPath + "'");
 
-  std::cout << "mnemonic: " << bip39.getMnemonicString() << std::endl;
-  std::cout << "address: " << wallet->getWalletAddress() << std::endl;
-  std::cout << "wallet saved to " << outPath << std::endl;
+  std::cout << "mnemonic: " << bip39.getMnemonicString() << '\n';
+  std::cout << "address: " << wallet->getWalletAddress() << '\n';
+  std::cout << "wallet saved to " << outPath << '\n';
   return 0;
 }
 
@@ -104,9 +104,9 @@ int cmdCreateJwk(char **argv, int argc, int start) {
   if (!jwk.exportToFile(outPath))
     throw std::runtime_error("Failed to export wallet to '" + outPath + "'");
 
-  std::cout << "mnemonic: " << bip39.getMnemonicString() << std::endl;
-  std::cout << "address: " << wallet->getWalletAddress() << std::endl;
-  std::cout << "wallet saved to " << outPath << std::endl;
+  std::cout << "mnemonic: " << bip39.getMnemonicString() << '\n';
+  std::cout << "address: " << wallet->getWalletAddress() << '\n';
+  std::cout << "wallet saved to " << outPath << '\n';
   return 0;
 }
 
@@ -119,8 +119,8 @@ int cmdCreateMnemonic(int argc, int start) {
 
   artools::crypto::BIP39 bip39;
   auto wallet = artools::wallet::create(bip39);
-  std::cout << "mnemonic: " << bip39.getMnemonicString() << std::endl;
-  std::cout << "address: " << wallet->getWalletAddress() << std::endl;
+  std::cout << "mnemonic: " << bip39.getMnemonicString() << '\n';
+  std::cout << "address: " << wallet->getWalletAddress() << '\n';
   return 0;
 }
 
@@ -132,7 +132,7 @@ int cmdPemToJwk(char **argv, int argc, int start) {
   opts.addValue("--pem", "a file path");
   opts.addValue("--out", "a file path");
   opts.addFlag("--force");
-  opts.parse(argv, argc, start);
+  opts.parse(argv, argc, artools::types::ArgumentStart(start));
   std::string inPath = opts.value("--pem");
   std::string outPath = opts.value("--out");
   bool force = opts.has("--force");
@@ -147,7 +147,7 @@ int cmdPemToJwk(char **argv, int argc, int start) {
   if (!jwk.exportToFile(outPath))
     throw std::runtime_error("Failed to export JWK to '" + outPath + "'");
 
-  std::cout << "converted " << inPath << " -> " << outPath << std::endl;
+  std::cout << "converted " << inPath << " -> " << outPath << '\n';
   return 0;
 }
 
@@ -159,7 +159,7 @@ int cmdJwkToPem(char **argv, int argc, int start) {
   opts.addValue("--jwk", "a file path");
   opts.addValue("--out", "a file path");
   opts.addFlag("--force");
-  opts.parse(argv, argc, start);
+  opts.parse(argv, argc, artools::types::ArgumentStart(start));
   std::string inPath = opts.value("--jwk");
   std::string outPath = opts.value("--out");
   bool force = opts.has("--force");
@@ -174,7 +174,7 @@ int cmdJwkToPem(char **argv, int argc, int start) {
   if (!pem.exportAsFile(outPath))
     throw std::runtime_error("Failed to export PEM to '" + outPath + "'");
 
-  std::cout << "converted " << inPath << " -> " << outPath << std::endl;
+  std::cout << "converted " << inPath << " -> " << outPath << '\n';
   return 0;
 }
 

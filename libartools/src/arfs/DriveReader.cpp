@@ -71,11 +71,13 @@ std::string extractLocation(
 
 // Fetches a transaction's data body from the gateway, following redirects.
 // Returns the raw payload (base64url-decoded for private drives).
-std::string fetchTxDataRaw(const std::string &host, const std::string &port,
-                           const std::string &txId, bool isPrivate) {
-  std::string curHost = host;
-  std::string curPort = port;
-  std::string path = "/" + txId;
+std::string fetchTxDataRaw(const types::Host &host, const types::Port &port,
+                           const types::TxId &txId, bool isPrivate) {
+  const std::string &hostStr = host.str();
+  const std::string &portStr = port.str();
+  std::string curHost = hostStr;
+  std::string curPort = portStr;
+  std::string path = "/" + txId.str();
   std::string meta;
 
   for (int redirects = 0; redirects < 5; ++redirects) {
@@ -115,7 +117,7 @@ std::string fetchTxDataRaw(const std::string &host, const std::string &port,
           curPort = authority.substr(colon + 1);
         } else {
           curHost = authority;
-          curPort = port;  // reset to the caller's default port
+          curPort = portStr;  // reset to the caller's default port
         }
       } else {
         if (!rest.empty()) path = rest;
@@ -149,14 +151,17 @@ std::string fetchTxDataRaw(const std::string &host, const std::string &port,
 // Decrypts a private entity's metadata JSON with the drive key. Supports
 // AES-256-GCM (authenticated) and AES-256-CTR (legacy, unauthenticated).
 std::string decryptMetadata(const artools::crypto::HKDF::BinaryContainer_t &key,
-                            const std::string &cipher,
-                            const std::string &cipherIv,
-                            const std::string &ciphertext) {
+                            const types::Cipher &cipher,
+                            const types::CipherIv &cipherIv,
+                            const types::CipherText &ciphertext) {
+  const std::string &cipherStr = cipher.str();
+  const std::string &cipherIvStr = cipherIv.str();
+  const std::string &ciphertextStr = ciphertext.str();
   artools::crypto::BASE64url::CodingDataType ivBytes;
-  artools::crypto::BASE64url::decode(cipherIv, ivBytes);
-  artools::crypto::AESGCM::BinaryContainer_t cipherBytes(ciphertext.begin(),
-                                                         ciphertext.end());
-  if (cipher == tags::kCipherAes256Ctr)
+  artools::crypto::BASE64url::decode(cipherIvStr, ivBytes);
+  artools::crypto::AESGCM::BinaryContainer_t cipherBytes(
+      ciphertextStr.begin(), ciphertextStr.end());
+  if (cipherStr == tags::kCipherAes256Ctr)
     return artools::crypto::AESCTR::decrypt(key, ivBytes, cipherBytes);
   return artools::crypto::AESGCM::decrypt(key, ivBytes, cipherBytes);
 }
@@ -165,15 +170,15 @@ std::string decryptMetadata(const artools::crypto::HKDF::BinaryContainer_t &key,
 
 DriveReader::DriveReader() : DriveReader(kHost, kPort) {}
 
-DriveReader::DriveReader(const std::string &host, const std::string &port)
-    : _host(host), _port(port) {}
+DriveReader::DriveReader(const types::Host &host, const types::Port &port)
+    : _host(host.str()), _port(port.str()) {}
 
 DriveReader::DriveReader(const artools::crypto::PEM &wallet)
     : DriveReader(wallet, kHost, kPort) {}
 
 DriveReader::DriveReader(const artools::crypto::PEM &wallet,
-                         const std::string &host, const std::string &port)
-    : _host(host), _port(port), _wallet(wallet), _hasWallet(true) {}
+                         const types::Host &host, const types::Port &port)
+    : _host(host.str()), _port(port.str()), _wallet(wallet), _hasWallet(true) {}
 
 std::string DriveReader::buildQuery(const std::string &driveId,
                                     const std::string &cursor,
@@ -389,7 +394,7 @@ DriveState DriveReader::buildState(const std::vector<EntityRevision> &revisions,
           }
           decrypted = true;
           break;
-        } catch (const std::exception &) {
+        } catch (const std::exception &) { // NOLINT(bugprone-empty-catch)
           // Wrong key; try the next candidate.
         }
       }
@@ -661,7 +666,7 @@ DriveSignatureEntity DriveReader::readDriveSignature(
 }
 
 artools::crypto::HKDF::BinaryContainer_t DriveReader::deriveLegacyDriveKey(
-    const std::string &driveId, const std::string &password) {
+    const types::DriveId &driveId, const types::Password &password) {
   if (!_hasWallet)
     throw std::runtime_error("DriveReader: no wallet for legacy drive key");
 
@@ -673,15 +678,17 @@ artools::crypto::HKDF::BinaryContainer_t DriveReader::deriveLegacyDriveKey(
   // 2. Derive the version 2 drive key. The wallet signs the signing key
   //    "drive" || driveIdBytes with a version 2 signature, then HKDF-SHA256
   //    with the password.
-  std::string v2Signature = signDriveKey(_wallet, driveId, tags::kSignatureType2);
+  const std::string &passwordStr = password.str();
+  std::string v2Signature =
+      signDriveKey(_wallet, driveId, tags::kSignatureType2);
 
   artools::crypto::BASE64url::CodingDataType v2SigBytes;
   artools::crypto::BASE64url::decode(v2Signature, v2SigBytes);
   artools::crypto::HKDF::BinaryContainer_t salt1(1, 0);
   auto v2Key = artools::crypto::HKDF::derive(
       v2SigBytes, salt1,
-      artools::crypto::HKDF::BinaryContainer_t(password.begin(),
-                                               password.end()),
+      artools::crypto::HKDF::BinaryContainer_t(passwordStr.begin(),
+                                               passwordStr.end()),
       32);
 
   // 3. Decrypt the Drive Signature entity with the version 2 key to recover
@@ -699,8 +706,8 @@ artools::crypto::HKDF::BinaryContainer_t DriveReader::deriveLegacyDriveKey(
   artools::crypto::BASE64url::decode(v1Signature, v1SigBytes);
   return artools::crypto::HKDF::derive(
       v1SigBytes, salt1,
-      artools::crypto::HKDF::BinaryContainer_t(password.begin(),
-                                               password.end()),
+      artools::crypto::HKDF::BinaryContainer_t(passwordStr.begin(),
+                                               passwordStr.end()),
       32);
 }
 
@@ -808,7 +815,7 @@ DriveReader::loadDriveKeyRing(const std::string &driveId,
           ring[entry.id] = keyBytes;
         }
       }
-    } catch (const std::exception &) {
+    } catch (const std::exception &) { // NOLINT(bugprone-empty-catch)
       // Wrong password or tampered data; try the next entity.
     }
   }
@@ -879,17 +886,16 @@ std::string DriveReader::resolveDataCipherIv(
   return metadataCipherIv;
 }
 
-std::string DriveReader::fetchFileData(const std::string &driveId,
-                                       const std::string &fileId,
-                                       const std::string &dataTxId,
-                                       const std::string &cipher,
-                                       const std::string &cipherIv,
-                                       const std::string &signatureType,
-                                       const std::string &driveKeyDerivation,
-                                       const std::string &password) {
+std::string DriveReader::fetchFileData(
+    const types::DriveId &driveId, const types::FileId &fileId,
+    const types::TxId &dataTxId, const types::Cipher &cipher,
+    const types::CipherIv &cipherIv, const types::SignatureType &signatureType,
+    const types::DriveKeyDerivation &driveKeyDerivation,
+    const types::Password &password) {
   // Fetch the raw data transaction bytes.
   bool isPrivate = !cipher.empty();
   std::string data = fetchTxDataRaw(_host, _port, dataTxId, isPrivate);
+  const std::string &fileIdStr = fileId.str();
 
   // Public files are returned as-is.
   if (!isPrivate) return data;
@@ -902,11 +908,11 @@ std::string DriveReader::fetchFileData(const std::string &driveId,
   // own tags, not on the file's metadata transaction. Prefer it over the
   // metadata-derived value passed in, falling back to the parameter when the
   // data transaction has no Cipher-IV tag (e.g. some older uploads).
-  std::string dataCipherIv = cipherIv;
+  std::string dataCipherIv = cipherIv.str();
   try {
     auto dataTags = fetchTxTags(dataTxId);
     dataCipherIv = resolveDataCipherIv(dataTags, cipherIv);
-  } catch (const std::exception &) {
+  } catch (const std::exception &) { // NOLINT(bugprone-empty-catch)
     // Tag lookup failed; fall back to the metadata-derived Cipher-IV.
   }
 
@@ -916,18 +922,20 @@ std::string DriveReader::fetchFileData(const std::string &driveId,
   artools::crypto::BASE64url::decode(dataCipherIv, ivBytes);
   artools::crypto::AESGCM::BinaryContainer_t cipherBytes(data.begin(),
                                                          data.end());
-  auto fileIdBytes = UUID::toBytes(fileId);
+  auto fileIdBytes = UUID::toBytes(fileIdStr);
   artools::crypto::HKDF::BinaryContainer_t salt1(1, 0);
 
   // Try the drive's signature type first, then the other one. A file may have
   // been written under an earlier drive key (e.g. before the drive was
   // upgraded to Signature-Type 2).
+  const std::string &signatureTypeStr = signatureType.str();
+  const std::string &cipherStr = cipher.str();
   std::vector<std::string> sigTypes;
-  sigTypes.push_back(signatureType.empty() ? tags::kSignatureType1
-                                           : signatureType);
-  if (signatureType == tags::kSignatureType2)
+  sigTypes.push_back(signatureTypeStr.empty() ? tags::kSignatureType1
+                                              : signatureTypeStr);
+  if (signatureTypeStr == tags::kSignatureType2)
     sigTypes.push_back(tags::kSignatureType1);
-  else if (signatureType != tags::kSignatureType1)
+  else if (signatureTypeStr != tags::kSignatureType1)
     sigTypes.push_back(tags::kSignatureType2);
 
   for (const auto &sigType : sigTypes) {
@@ -937,11 +945,11 @@ std::string DriveReader::fetchFileData(const std::string &driveId,
       auto fileKey = artools::crypto::HKDF::derive(driveKey, salt1, fileIdBytes,
                                                    32);
       try {
-        if (cipher == tags::kCipherAes256Ctr)
+        if (cipherStr == tags::kCipherAes256Ctr)
           return artools::crypto::AESCTR::decrypt(fileKey, ivBytes,
                                                   cipherBytes);
         return artools::crypto::AESGCM::decrypt(fileKey, ivBytes, cipherBytes);
-      } catch (const std::exception &) {
+      } catch (const std::exception &) { // NOLINT(bugprone-empty-catch)
         // Wrong key; try the next candidate.
       }
     }
@@ -955,10 +963,10 @@ std::string DriveReader::fetchFileData(const std::string &driveId,
     auto legacyKey = deriveLegacyDriveKey(driveId, password);
     auto fileKey = artools::crypto::HKDF::derive(legacyKey, salt1, fileIdBytes,
                                                  32);
-    if (cipher == tags::kCipherAes256Ctr)
+    if (cipherStr == tags::kCipherAes256Ctr)
       return artools::crypto::AESCTR::decrypt(fileKey, ivBytes, cipherBytes);
     return artools::crypto::AESGCM::decrypt(fileKey, ivBytes, cipherBytes);
-  } catch (const std::exception &) {
+  } catch (const std::exception &) { // NOLINT(bugprone-empty-catch)
     // No drive-signature entity or the legacy key did not open the file.
   }
 
@@ -966,10 +974,12 @@ std::string DriveReader::fetchFileData(const std::string &driveId,
 }
 
 void DriveReader::fetchFileDataToStream(
-    std::ostream &out, const std::string &driveId, const std::string &fileId,
-    const std::string &dataTxId, const std::string &cipher,
-    const std::string &cipherIv, const std::string &signatureType,
-    const std::string &driveKeyDerivation, const std::string &password) {
+    std::ostream &out, const types::DriveId &driveId,
+    const types::FileId &fileId, const types::TxId &dataTxId,
+    const types::Cipher &cipher, const types::CipherIv &cipherIv,
+    const types::SignatureType &signatureType,
+    const types::DriveKeyDerivation &driveKeyDerivation,
+    const types::Password &password) {
   // Fetch and decrypt the file data, then write it to the stream in one pass.
   // The plaintext is produced by fetchFileData(); writing it directly to the
   // caller's stream avoids holding a second copy in the caller's memory.
@@ -1050,7 +1060,7 @@ DriveState DriveReader::readDrive(SnapshotCache *cache,
     try {
       Snapshot snap = fetchSnapshot(driveId);
       if (!snap.entries.empty()) cache->put(snap);
-    } catch (const std::exception &) {
+    } catch (const std::exception &) { // NOLINT(bugprone-empty-catch)
       // No snapshot available; fall back to the full GraphQL sync.
     }
   }

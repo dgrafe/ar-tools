@@ -19,6 +19,7 @@
 
 #include <string>
 
+#include "types.h"
 #include "arfs/DriveReader.h"
 #include "crypto/pem.h"
 
@@ -53,11 +54,11 @@ namespace arfs {
  * @throws std::runtime_error if the GraphQL request fails
  */
 DriveState loadOrSyncDrive(const artools::crypto::PEM *wallet,
-                           const std::string &host, const std::string &port,
-                           const std::string &driveId,
-                           const std::string &password,
-                           const std::string &cacheDir, bool sync,
-                           const std::string &stateCachePath = "");
+                           const types::Host &host, const types::Port &port,
+                           const types::DriveId &driveId,
+                           const types::Password &password,
+                           const types::CacheDir &cacheDir, bool sync,
+                           const types::CachePath &stateCachePath = "");
 
 } // namespace arfs
 } // namespace artools

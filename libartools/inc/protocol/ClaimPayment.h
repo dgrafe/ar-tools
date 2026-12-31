@@ -56,7 +56,7 @@ public:
    * @param transactionId the transaction id of the payment
    * @throws std::runtime_error if the claim request fails
    */
-  ClaimPayment(const std::string &token, const std::string &transactionId);
+  ClaimPayment(const types::PaymentToken &token, const types::TxId &transactionId);
 
   /**
    * @brief Constructs a payment claim against a custom service.
@@ -67,8 +67,8 @@ public:
    * @param port          the service port as a string
    * @throws std::runtime_error if the claim request fails
    */
-  ClaimPayment(const std::string &token, const std::string &transactionId,
-               const std::string &host, const std::string &port);
+  ClaimPayment(const types::PaymentToken &token, const types::TxId &transactionId,
+               const types::Host &host, const types::Port &port);
 
   /**
    * @brief Returns the service's response message.

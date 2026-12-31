@@ -52,7 +52,7 @@ public:
    * @param target the target wallet address, or empty for no target
    * @throws std::runtime_error if the request fails
    */
-  GetPrice(std::uint64_t bytes, const std::string &target = "");
+  GetPrice(std::uint64_t bytes, const types::WalletAddress &target = "");
 
   /**
    * @brief Constructs a price query against a custom gateway.
@@ -63,8 +63,8 @@ public:
    * @param port   the gateway port as a string
    * @throws std::runtime_error if the request fails
    */
-  GetPrice(std::uint64_t bytes, const std::string &target,
-           const std::string &host, const std::string &port);
+  GetPrice(std::uint64_t bytes, const types::WalletAddress &target,
+           const types::Host &host, const types::Port &port);
 
   /**
    * @brief Returns the transaction price in Winston.

@@ -23,11 +23,11 @@
 namespace artools {
 namespace protocol {
 
-GetPrice::GetPrice(std::uint64_t bytes, const std::string &target)
+GetPrice::GetPrice(std::uint64_t bytes, const types::WalletAddress &target)
     : GetPrice(bytes, target, kHost, kPort) {}
 
-GetPrice::GetPrice(std::uint64_t bytes, const std::string &target,
-                   const std::string &host, const std::string &port) {
+GetPrice::GetPrice(std::uint64_t bytes, const types::WalletAddress &target,
+                   const types::Host &host, const types::Port &port) {
 
   artools::transport::TLSClient::HttpRequest request;
   request.host = host;

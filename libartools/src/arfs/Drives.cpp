@@ -99,15 +99,15 @@ std::string extractLocation(
 
 Drives::Drives() : Drives(kHost, kPort) {}
 
-Drives::Drives(const std::string &host, const std::string &port)
-    : _host(host), _port(port) {}
+Drives::Drives(const types::Host &host, const types::Port &port)
+    : _host(host.str()), _port(port.str()) {}
 
 Drives::Drives(const artools::crypto::PEM &wallet)
     : Drives(wallet, kHost, kPort) {}
 
-Drives::Drives(const artools::crypto::PEM &wallet, const std::string &host,
-               const std::string &port)
-    : _host(host), _port(port), _wallet(wallet), _hasWallet(true) {}
+Drives::Drives(const artools::crypto::PEM &wallet, const types::Host &host,
+               const types::Port &port)
+    : _host(host.str()), _port(port.str()), _wallet(wallet), _hasWallet(true) {}
 
 std::string Drives::buildQuery(const std::string &address,
                                const std::string &cursor) {
@@ -201,8 +201,10 @@ std::vector<Drive> Drives::deduplicateByDriveId(const std::vector<Drive> &drives
   return result;
 }
 
-std::vector<Drive> Drives::listDrives(const std::string &address,
-                                      const std::string &password) {
+std::vector<Drive> Drives::listDrives(const types::WalletAddress &address,
+                                      const types::Password &password) {
+  const std::string &addressStr = address.str();
+  const std::string &passwordStr = password.str();
   std::vector<Drive> allDrives;
   std::string cursor;
 
@@ -213,7 +215,7 @@ std::vector<Drive> Drives::listDrives(const std::string &address,
     request.host = _host;
     request.path = "/graphql";
     request.contentType = "application/json";
-    request.body = buildQuery(address, cursor);
+    request.body = buildQuery(addressStr, cursor);
 
     artools::transport::TLSClient client(_host, _port);
     const auto response = client.exchange(request);
@@ -327,12 +329,12 @@ std::vector<Drive> Drives::listDrives(const std::string &address,
 
       // Private drives store their metadata AES-256-GCM encrypted. Decrypt it
       // when a wallet and password are available.
-      if (d.privacy == "private" && _hasWallet && !password.empty() &&
+      if (d.privacy == "private" && _hasWallet && !passwordStr.empty() &&
           !d.cipherIv.empty()) {
         // Derive the candidate drive keys (HKDF or argon2id-v1, with the
         // double-encoded password fallback for non-ASCII passwords).
         auto driveKeys = deriveDriveKeys(_wallet, d.driveId, d.signatureType,
-                                         d.driveKeyDerivation, password);
+                                         d.driveKeyDerivation, passwordStr);
 
         // Decode the IV.
         artools::crypto::BASE64url::CodingDataType ivBytes;
@@ -347,7 +349,7 @@ std::vector<Drive> Drives::listDrives(const std::string &address,
             meta = artools::crypto::AESGCM::decrypt(key, ivBytes, cipherBytes);
             decrypted = true;
             break;
-          } catch (const std::exception &) {
+          } catch (const std::exception &) { // NOLINT(bugprone-empty-catch)
             // Wrong key; try the next candidate.
           }
         }
@@ -359,7 +361,7 @@ std::vector<Drive> Drives::listDrives(const std::string &address,
           !metaDoc.HasMember("name") || !metaDoc["name"].IsString())
         continue;
       d.name = metaDoc["name"].GetString();
-    } catch (const std::exception &) {
+    } catch (const std::exception &) { // NOLINT(bugprone-empty-catch)
       // Metadata not resolvable (e.g. private drive without password, or
       // wrong password): leave name empty.
     }

@@ -225,6 +225,8 @@ int opReaddir(const char *path, void *buf, fuse_fill_dir_t filler,
 int opOpen(const char *, struct fuse_file_info *) { return 0; }
 
 // read: return file data, fetching it lazily from the gateway on first access.
+// FUSE callback signature is fixed by libfuse.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 int opRead(const char *path, char *buf, std::size_t size, off_t offset,
            struct fuse_file_info *) {
   FuseContext *c = ctx();
@@ -347,11 +349,13 @@ enum class FuseEntityKind { Folder, File };
 
 // Splits an absolute FUSE path into components and checks that the first
 // component is the drive's root folder name.
-bool splitFusePath(const std::string &path, const std::string &rootName,
+bool splitFusePath(const types::FilePath &path, const types::DriveName &rootName,
                    std::vector<std::string> &parts) {
+  const std::string &pathStr = path.str();
+  const std::string &rootNameStr = rootName.str();
   parts.clear();
-  if (path.empty() || path[0] != '/') return false;
-  std::string rel = path.substr(1);
+  if (pathStr.empty() || pathStr[0] != '/') return false;
+  std::string rel = pathStr.substr(1);
   if (rel.empty()) return false;
   std::size_t pos = 0;
   while (pos < rel.size()) {
@@ -363,7 +367,7 @@ bool splitFusePath(const std::string &path, const std::string &rootName,
     if (slash > pos) parts.push_back(rel.substr(pos, slash - pos));
     pos = slash + 1;
   }
-  return !parts.empty() && parts[0] == rootName;
+  return !parts.empty() && parts[0] == rootNameStr;
 }
 
 // Resolves the first componentCount components after the drive root to a
@@ -491,7 +495,7 @@ int opRename(const char *fromPath, const char *toPath, unsigned int flags) {
     }
   } catch (const std::exception &e) {
     std::cerr << "ar-fuse: rename '" << oldName << "' -> '" << newName
-              << "' failed: " << e.what() << std::endl;
+              << "' failed: " << e.what() << '\n';
     return -EIO;
   }
 
@@ -595,6 +599,8 @@ int opCreate(const char *path, mode_t, struct fuse_file_info *) {
 
 // write: buffer the data for a file being copied in. Only sequential writes
 // from the current end are supported (no random access / extension).
+// FUSE callback signature is fixed by libfuse.
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 int opWrite(const char *path, const char *buf, size_t size, off_t offset,
             struct fuse_file_info *) {
   FuseContext *c = ctx();
@@ -705,7 +711,7 @@ int opRelease(const char *path, struct fuse_file_info *) {
     // user knows why the copy failed, and return ENOSPC ("no space left") to
     // signal that the upload could not be completed.
     std::cerr << "ar-fuse: upload of '" << name << "' failed: " << e.what()
-              << std::endl;
+              << '\n';
     return -ENOSPC;
   }
 

@@ -118,7 +118,7 @@ SecretString readSecretLine() {
     TerminalEchoGuard guard;
     std::getline(std::cin, line);
     if (guard.active())
-      std::cout << std::endl; // terminate the masked line visually
+      std::cout << '\n'; // terminate the masked line visually
   }
   return SecretString(stripLineEnding(std::move(line)));
 }

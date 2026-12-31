@@ -56,7 +56,8 @@ namespace {
 // decoded body, so it feeds the shared parser with a no-op sink.
 void discardBody(const std::uint8_t *, std::size_t) {}
 
-constexpr std::size_t kMaxExchangePreallocateBytes = 1024u * 1024u;
+constexpr std::size_t kMaxExchangePreallocateBytes =
+    std::size_t{1024} * 1024;
 
 void sendRequest(detail::TlsConnection &connection,
                  detail::Deadline &deadline,
@@ -103,7 +104,7 @@ void appendResponseBody(std::string &body, const std::uint8_t *data,
 
 } // namespace
 
-TLSClient::TLSClient(const std::string address, const std::string port,
+TLSClient::TLSClient(const std::string &address, const std::string &port,
                      std::chrono::milliseconds totalTimeout)
     : _impl(std::make_unique<Impl>(address, port, totalTimeout)) {}
 

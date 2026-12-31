@@ -86,7 +86,7 @@ public:
    * @param host the gateway hostname
    * @param port the gateway port as a string
    */
-  DriveReader(const std::string &host, const std::string &port);
+  DriveReader(const types::Host &host, const types::Port &port);
 
   /**
    * @brief Constructs a reader with the owning wallet.
@@ -106,8 +106,8 @@ public:
    * @param host   the gateway hostname
    * @param port   the gateway port as a string
    */
-  DriveReader(const artools::crypto::PEM &wallet, const std::string &host,
-              const std::string &port);
+  DriveReader(const artools::crypto::PEM &wallet, const types::Host &host,
+              const types::Port &port);
 
   /**
    * @brief Reads the current state of a drive.
@@ -197,7 +197,7 @@ public:
    *         derivation fails
    */
   artools::crypto::HKDF::BinaryContainer_t deriveLegacyDriveKey(
-      const std::string &driveId, const std::string &password);
+      const types::DriveId &driveId, const types::Password &password);
 
   /**
    * @brief Loads the drive's key ring (ArFS v0.17).
@@ -234,14 +234,14 @@ public:
    * @return                    the file's plaintext data
    * @throws std::runtime_error if the fetch or decryption fails
    */
-  std::string fetchFileData(const std::string &driveId,
-                            const std::string &fileId,
-                            const std::string &dataTxId,
-                            const std::string &cipher,
-                            const std::string &cipherIv,
-                            const std::string &signatureType,
-                            const std::string &driveKeyDerivation,
-                            const std::string &password);
+  std::string fetchFileData(const types::DriveId &driveId,
+                            const types::FileId &fileId,
+                            const types::TxId &dataTxId,
+                            const types::Cipher &cipher,
+                            const types::CipherIv &cipherIv,
+                            const types::SignatureType &signatureType,
+                            const types::DriveKeyDerivation &driveKeyDerivation,
+                            const types::Password &password);
 
   /**
    * @brief Fetches and decrypts a file's data transaction into a stream.
@@ -262,14 +262,15 @@ public:
    * @param password            the drive password (for private files)
    * @throws std::runtime_error if the fetch or decryption fails
    */
-  void fetchFileDataToStream(std::ostream &out, const std::string &driveId,
-                             const std::string &fileId,
-                             const std::string &dataTxId,
-                             const std::string &cipher,
-                             const std::string &cipherIv,
-                             const std::string &signatureType,
-                             const std::string &driveKeyDerivation,
-                             const std::string &password);
+  void fetchFileDataToStream(std::ostream &out,
+                             const types::DriveId &driveId,
+                             const types::FileId &fileId,
+                             const types::TxId &dataTxId,
+                             const types::Cipher &cipher,
+                             const types::CipherIv &cipherIv,
+                             const types::SignatureType &signatureType,
+                             const types::DriveKeyDerivation &driveKeyDerivation,
+                             const types::Password &password);
 
   /**
    * @brief Builds the GraphQL query body for all entities of a drive.

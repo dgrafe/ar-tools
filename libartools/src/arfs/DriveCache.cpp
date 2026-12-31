@@ -43,22 +43,28 @@ std::string snapshotCachePath(const std::string &cacheDir,
 } // namespace
 
 DriveState loadOrSyncDrive(const artools::crypto::PEM *wallet,
-                           const std::string &host, const std::string &port,
-                           const std::string &driveId,
-                           const std::string &password,
-                           const std::string &cacheDir, bool sync,
-                           const std::string &stateCachePath) {
+                           const types::Host &host, const types::Port &port,
+                           const types::DriveId &driveId,
+                           const types::Password &password,
+                           const types::CacheDir &cacheDir, bool sync,
+                           const types::CachePath &stateCachePath) {
+  const std::string &driveIdStr = driveId.str();
+  const std::string &passwordStr = password.str();
+  const std::string &cacheDirStr = cacheDir.str();
+  const std::string &stateCachePathStr = stateCachePath.str();
+
   // Resolve the drive-state cache path (custom or default).
   std::string statePath =
-      stateCachePath.empty() ? defaultStateCachePath(cacheDir, driveId)
-                             : stateCachePath;
+      stateCachePathStr.empty()
+          ? defaultStateCachePath(cacheDirStr, driveIdStr)
+          : stateCachePathStr;
 
   // Try the drive-state cache first. A private drive's cache is encrypted
   // with the drive password, so pass it through when present. When sync is
   // requested, skip the cache and always fetch fresh from the gateway so the
   // cache reflects the latest on-chain state.
   DriveStateCache stateCache;
-  auto state = stateCache.load(statePath, password);
+  auto state = stateCache.load(statePath, passwordStr);
   if (!sync && !state.drive.driveId.empty()) return state;
 
   // No cached state: fetch fresh from the gateway. Load the persisted
@@ -70,12 +76,12 @@ DriveState loadOrSyncDrive(const artools::crypto::PEM *wallet,
   else
     reader = DriveReader(host, port);
 
-  std::string snapPath = snapshotCachePath(cacheDir, driveId);
+  std::string snapPath = snapshotCachePath(cacheDirStr, driveIdStr);
   std::filesystem::create_directories(
       std::filesystem::path(snapPath).parent_path());
   SnapshotCache snapshotCache;
   snapshotCache.load(snapPath);
-  state = reader.readDrive(&snapshotCache, driveId, password);
+  state = reader.readDrive(&snapshotCache, driveIdStr, passwordStr);
   snapshotCache.save(snapPath);
 
   // Optionally persist the freshly-fetched state to the drive-state cache so
@@ -84,8 +90,8 @@ DriveState loadOrSyncDrive(const artools::crypto::PEM *wallet,
   if (sync) {
     std::filesystem::create_directories(
         std::filesystem::path(statePath).parent_path());
-    if (!state.drive.cipher.empty() && !password.empty())
-      stateCache.save(statePath, state, password);
+    if (!state.drive.cipher.empty() && !passwordStr.empty())
+      stateCache.save(statePath, state, passwordStr);
     else
       stateCache.save(statePath, state);
   }

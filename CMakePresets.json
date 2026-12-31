@@ -1,0 +1,50 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 25,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "analysis",
+      "displayName": "Static analysis (clang-tidy + cppcheck)",
+      "binaryDir": "${sourceDir}/build-analysis",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "ARTOOLS_ENABLE_CLANG_TIDY": "ON",
+        "ARTOOLS_ENABLE_CPPCHECK": "ON"
+      }
+    },
+    {
+      "name": "analysis-ninja",
+      "displayName": "Static analysis with Ninja (cross-platform)",
+      "inherits": "analysis",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-analysis-ninja"
+    },
+    {
+      "name": "analysis-werror",
+      "displayName": "Static analysis with warnings as errors",
+      "inherits": "analysis",
+      "binaryDir": "${sourceDir}/build-analysis-werror",
+      "cacheVariables": {
+        "ARTOOLS_STATIC_ANALYSIS_WERROR": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "analysis",
+      "configurePreset": "analysis"
+    },
+    {
+      "name": "analysis-ninja",
+      "configurePreset": "analysis-ninja"
+    },
+    {
+      "name": "analysis-werror",
+      "configurePreset": "analysis-werror"
+    }
+  ]
+}

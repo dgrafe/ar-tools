@@ -47,9 +47,9 @@ Options &Options::allowPositionals(bool allow) {
   return *this;
 }
 
-void Options::parse(char **argv, int argc, int start,
+void Options::parse(char **argv, int argc, types::ArgumentStart start,
                     const std::string &unknownLabel) {
-  for (int i = start; i < argc; ++i) {
+  for (int i = start.value(); i < argc; ++i) {
     const std::string arg = argv[i];
     auto it = _specs.find(arg);
     if (it != _specs.end()) {
@@ -71,11 +71,12 @@ void Options::parse(char **argv, int argc, int start,
       continue;
     }
 
-    if (!arg.empty() && arg[0] == '-') {
-      throw std::runtime_error(unknownLabel + " '" + arg + "'");
-    }
-    if (!_allowPositionals) {
-      throw std::runtime_error(unknownLabel + " '" + arg + "'");
+    if ((!arg.empty() && arg[0] == '-') || !_allowPositionals) {
+      std::string message = unknownLabel;
+      message += " '";
+      message += arg;
+      message += "'";
+      throw std::runtime_error(message);
     }
     _positionals.push_back(arg);
   }
@@ -89,10 +90,10 @@ bool Options::hasValue(const std::string &name) const {
   return _withValue.find(name) != _withValue.end();
 }
 
-std::string Options::value(const std::string &name,
-                           const std::string &fallback) const {
-  auto it = _values.find(name);
-  return it == _values.end() ? fallback : it->second;
+std::string Options::value(const types::OptionName &name,
+                           const types::OptionFallback &fallback) const {
+  auto it = _values.find(name.str());
+  return it == _values.end() ? fallback.str() : it->second;
 }
 
 } // namespace cli

@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <string>
 
+#include "types.h"
 #include "protocol/Transaction.h"
 #include "transport/TLSClient.h"
 #include "wallet.h"
@@ -89,9 +90,9 @@ public:
    *         or claimed
    */
   TopUpTurbo(artools::wallet::WalletInstance &wallet, std::uint64_t quantity,
-             const std::string &turboHost, const std::string &turboPort,
-             const std::string &gatewayHost, const std::string &gatewayPort,
-             const std::string &turboAddress = "");
+             const types::Host &turboHost, const types::Port &turboPort,
+             const types::Host &gatewayHost, const types::Port &gatewayPort,
+             const types::WalletAddress &turboAddress = "");
 
   /**
    * @brief Returns the id of the submitted AR transaction.

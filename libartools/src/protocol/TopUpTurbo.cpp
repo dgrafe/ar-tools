@@ -36,16 +36,16 @@ TopUpTurbo::TopUpTurbo(artools::wallet::WalletInstance &wallet,
                  Transaction::kPort) {}
 
 TopUpTurbo::TopUpTurbo(artools::wallet::WalletInstance &wallet,
-                       std::uint64_t quantity, const std::string &turboHost,
-                       const std::string &turboPort,
-                       const std::string &gatewayHost,
-                       const std::string &gatewayPort,
-                       const std::string &turboAddress) {
+                       std::uint64_t quantity, const types::Host &turboHost,
+                       const types::Port &turboPort,
+                       const types::Host &gatewayHost,
+                       const types::Port &gatewayPort,
+                       const types::WalletAddress &turboAddress) {
 
   // 1. Resolve the Turbo Arweave receive address. When no explicit address is
   //    given, query it dynamically from the payment service (GET /v1/info)
   //    instead of relying on a hard-coded value.
-  _turboAddress = turboAddress;
+  _turboAddress = turboAddress.str();
   if (_turboAddress.empty()) {
     GetPaymentAddresses info(turboHost, turboPort);
     _turboAddress = info.getAddress("arweave");

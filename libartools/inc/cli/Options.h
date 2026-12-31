@@ -22,6 +22,8 @@
 #include <string>
 #include <vector>
 
+#include "types.h"
+
 namespace artools {
 namespace cli {
 
@@ -88,7 +90,7 @@ public:
    *                     "unknown global option")
    * @throws std::runtime_error on unknown options or missing values
    */
-  void parse(char **argv, int argc, int start,
+  void parse(char **argv, int argc, types::ArgumentStart start,
              const std::string &unknownLabel = "unknown option");
 
   /// Returns true if the option was present (with or without a value).
@@ -98,8 +100,8 @@ public:
   bool hasValue(const std::string &name) const;
 
   /// Returns the option's value, or @p fallback when absent/without value.
-  std::string value(const std::string &name,
-                    const std::string &fallback = "") const;
+  std::string value(const types::OptionName &name,
+                    const types::OptionFallback &fallback = "") const;
 
 
   /// Non-option arguments in order of appearance.

@@ -71,10 +71,10 @@ public:
    * @return            the 32-byte drive key
    * @throws std::runtime_error if Argon2id or HKDF fails
    */
-  static BinaryContainer_t deriveKey(const std::string &password,
-                                     const std::string &ownerAddress,
+  static BinaryContainer_t deriveKey(const types::Password &password,
+                                     const types::OwnerAddress &ownerAddress,
                                      const BinaryContainer_t &signature,
-                                     const std::string &driveId);
+                                     const types::DriveId &driveId);
 
   /**
    * @brief Computes the Argon2id "stretched" value for a password and owner.
@@ -89,8 +89,8 @@ public:
    * @return             the 32-byte stretched value
    * @throws std::runtime_error if Argon2id fails
    */
-  static BinaryContainer_t stretch(const std::string &password,
-                                   const std::string &ownerAddress);
+  static BinaryContainer_t stretch(const types::Password &password,
+                                   const types::OwnerAddress &ownerAddress);
 };
 
 } // namespace crypto

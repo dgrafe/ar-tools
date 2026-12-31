@@ -23,6 +23,8 @@
 
 #include <openssl/evp.h>
 
+#include "CheckedInt.h"
+
 namespace artools {
 namespace crypto {
 
@@ -40,6 +42,8 @@ std::string AESCTR::decrypt(const BinaryContainer_t &key,
   std::array<unsigned char, 16> counterBlock{};
   std::copy(iv.begin(), iv.end(), counterBlock.begin());
   // Bytes 12-15 are already zero (n = 0).
+
+  const int ciphertextLen = detail::checkedIntSize(ciphertext.size(), "AESCTR");
 
   EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
   if (ctx == nullptr)
@@ -59,7 +63,7 @@ std::string AESCTR::decrypt(const BinaryContainer_t &key,
     int outLen = 0;
     if (EVP_DecryptUpdate(ctx,
                           reinterpret_cast<unsigned char *>(plaintext.data()),
-                          &outLen, ciphertext.data(), ciphertext.size()) != 1)
+                          &outLen, ciphertext.data(), ciphertextLen) != 1)
       break;
     plaintext.resize(outLen);
 

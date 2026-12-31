@@ -33,8 +33,8 @@ constexpr char kHeaderSep[] = "\r\n\r\n";
 constexpr char kCrlf[] = "\r\n";
 constexpr std::size_t kHeaderSepLen = 4;
 constexpr std::size_t kCrlfLen = 2;
-constexpr std::size_t kMaxHeaderBytes = 64u * 1024u;
-constexpr std::size_t kMaxChunkLineBytes = 8u * 1024u;
+constexpr std::size_t kMaxHeaderBytes = std::size_t{64} * 1024;
+constexpr std::size_t kMaxChunkLineBytes = std::size_t{8} * 1024;
 constexpr std::size_t kErrorBodyLimit = 512;
 
 std::string trimOws(std::string_view value) {
@@ -105,7 +105,7 @@ std::string formatHttpError(const std::string &context, int status,
   if (!detail.empty()) {
     message += ": ";
     const std::size_t shown = std::min(detail.size(), kErrorBodyLimit);
-    message.append(detail.data(), shown);
+    message.append(detail.data(), shown);  // NOLINT(bugprone-suspicious-stringview-data-usage) - explicit length
     if (detail.size() > kErrorBodyLimit)
       message += "...";
   }
@@ -248,9 +248,9 @@ ResponseHead parseResponseHead(const TLSClient::BinaryContainer_t &response,
 }
 
 std::string decodeChunkedBody(const TLSClient::BinaryContainer_t &response,
-                              std::size_t bodyStart, std::size_t maxOutput) {
+                              const ChunkedDecodeRange &range) {
   std::string out;
-  std::size_t pos = bodyStart;
+  std::size_t pos = range.bodyStart;
   for (;;) {
     if (pos >= response.size())
       throw std::runtime_error("truncated chunked HTTP response");
@@ -292,8 +292,8 @@ std::string decodeChunkedBody(const TLSClient::BinaryContainer_t &response,
     }
     if (chunkSize > response.size() - pos)
       throw std::runtime_error("truncated chunked HTTP response");
-    if (out.size() < maxOutput) {
-      const std::size_t remainingOutput = maxOutput - out.size();
+    if (out.size() < range.maxOutput) {
+      const std::size_t remainingOutput = range.maxOutput - out.size();
       const std::size_t copySize = std::min(chunkSize, remainingOutput);
       out.append(reinterpret_cast<const char *>(response.data() + pos),
                  copySize);
@@ -318,7 +318,7 @@ std::string extractPayloadPrefix(const TLSClient::BinaryContainer_t &response,
   const ResponseHead head = parseResponseHead(response, sepPos);
 
   if (head.framing == Framing::Chunked)
-    return decodeChunkedBody(response, head.bodyStart, maxOutput);
+    return decodeChunkedBody(response, {head.bodyStart, maxOutput});
   if (head.framing == Framing::ContentLength) {
     if (response.size() - head.bodyStart < head.contentLength)
       throw std::runtime_error("invalid HTTP response: truncated body");
@@ -575,7 +575,8 @@ std::string TLSClient::extractPayload(const BinaryContainer_t &response) {
 
   if (head.framing == detail::Framing::Chunked)
     return detail::decodeChunkedBody(
-        response, head.bodyStart, std::numeric_limits<std::size_t>::max());
+        response,
+        {head.bodyStart, std::numeric_limits<std::size_t>::max()});
   if (head.framing == detail::Framing::ContentLength) {
     if (response.size() - head.bodyStart < head.contentLength)
       throw std::runtime_error("invalid HTTP response: truncated body");
@@ -596,7 +597,7 @@ void TLSClient::ensureHttpSuccess(const BinaryContainer_t &response,
     try {
       bodyDetail = detail::extractPayloadPrefix(
           response, detail::kErrorBodyLimit + 1);
-    } catch (const std::exception &) {
+    } catch (const std::exception &) { // NOLINT(bugprone-empty-catch) - optional error detail
     }
     throw std::runtime_error(
         detail::formatHttpError(context, status, bodyDetail));
