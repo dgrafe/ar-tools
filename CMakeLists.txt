@@ -97,6 +97,9 @@ set(ARTOOLS_SOURCES
     libartools/src/crypto/argon2id_v1.cpp
     libartools/src/crypto/deep_hash.cpp
     libartools/src/transport/TLSClient.cpp
+    libartools/src/transport/TlsConnection.cpp
+    libartools/src/transport/HttpParser.cpp
+    libartools/src/transport/HttpRequest.cpp
     libartools/src/arfs/ANS104.cpp
     libartools/src/arfs/DataItem.cpp
     libartools/src/arfs/TurboUpload.cpp
@@ -125,6 +128,12 @@ set(ARTOOLS_SOURCES
     libartools/src/cli/Paths.cpp
     libartools/src/cli/Cli.cpp
     libartools/src/cli/WalletLoader.cpp)
+
+if(WIN32)
+  list(APPEND ARTOOLS_SOURCES libartools/src/transport/TcpSocketWin32.cpp)
+else()
+  list(APPEND ARTOOLS_SOURCES libartools/src/transport/TcpSocketPosix.cpp)
+endif()
 
 add_library(artools SHARED ${ARTOOLS_SOURCES})
 # ABI versioning (#17): the library carries the project version and a

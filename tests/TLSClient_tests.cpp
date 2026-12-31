@@ -476,6 +476,34 @@ TEST_F(TlsTest, ChunkedResponseAcrossReads) {
   EXPECT_TRUE(server.error().empty()) << server.error();
 }
 
+TEST_F(TlsTest, RejectsOverlongChunkSizeLine) {
+  const std::string overlongLine(9000, 'a');
+  LocalTlsServer server(
+      localhostCert(), localhostKey(),
+      {"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+       overlongLine});
+  TLSClient client("127.0.0.1", std::to_string(server.port()));
+  TLSClient::HttpRequest request;
+  request.host = "127.0.0.1";
+  request.path = "/";
+  EXPECT_THROW(client.exchange(request), std::runtime_error);
+  server.finish();
+}
+
+TEST_F(TlsTest, RejectsOverlongChunkTrailerLine) {
+  const std::string overlongLine(9000, 'x');
+  LocalTlsServer server(
+      localhostCert(), localhostKey(),
+      {"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", "0\r\n",
+       overlongLine});
+  TLSClient client("127.0.0.1", std::to_string(server.port()));
+  TLSClient::HttpRequest request;
+  request.host = "127.0.0.1";
+  request.path = "/";
+  EXPECT_THROW(client.exchange(request), std::runtime_error);
+  server.finish();
+}
+
 TEST_F(TlsTest, RejectsTruncatedContentLengthOnCleanClose) {
   LocalTlsServer server(localhostCert(), localhostKey(),
                         {"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc"},

@@ -34,6 +34,158 @@ argument, `3` network, `4` protocol, `5` I/O, `6` bad password.
 
 # libartools
 
+## TLS and HTTP transport (`transport::TLSClient`)
+
+`transport::TLSClient` is the synchronous HTTPS transport used by the protocol
+and ArFS helpers. One instance owns one TCP/TLS connection. The constructor
+resolves the host, connects, verifies the peer certificate and performs the
+TLS handshake; construction fails with `std::runtime_error` if any step fails.
+Instances are non-copyable and non-movable.
+
+### Module layout
+
+The implementation is split into small, single-purpose layers:
+
+| Component | Responsibility |
+|---|---|
+| `TLSClient` (`TLSClient.h/.cpp`) | Public API and orchestration of one request/response exchange |
+| `HttpRequest.cpp` | Validates and serialises `HttpRequest` into an HTTP/1.1 request, including CRLF-injection checks |
+| `HttpParser.h/.cpp` | Validates response heads, framing and chunked bodies; implements `StreamResponseReader`, which is shared by `stream()`, `exchange()` and the raw `read()` compatibility API |
+| `Deadline.h` | Overall deadline and per-I/O idle timeout shared by connect, handshake and read/write |
+| `TcpSocket.h` + `TcpSocketPosix.cpp` / `TcpSocketWin32.cpp` | RAII socket, fail-fast non-blocking connect, socket timeouts and platform error helpers |
+| `TlsConnection.h/.cpp` | Ownership of `TcpSocket`, `SSL_CTX`/`SSL`, verification, SNI, TLS I/O and best-effort shutdown |
+
+Data flow for a structured request:
+
+```text
+TLSClient::exchange/stream
+  -> buildHttpRequest()                  (HttpRequest.cpp)
+  -> TlsConnection::write()              (SSL_write with deadline)
+  -> TlsConnection::readSome()           (SSL_read with deadline)
+  -> StreamResponseReader::feed/finish() (HttpParser.cpp)
+  -> BodySink callback                   (exchange collects into std::string,
+                                          stream forwards to caller)
+```
+
+The legacy raw API (`write()` / `read()`) remains for callers that need raw
+HTTP bytes. `read()` feeds the same `StreamResponseReader` and trims the raw
+buffer to the bytes belonging to the complete response, so it does not
+duplicate the framing state machine.
+
+### Timeouts and lifecycle
+
+- The default overall deadline is **5 minutes** (`TLSClient` constructor
+  parameter). Each individual socket operation uses at most a **30 second idle
+  timeout**, capped by the remaining overall time.
+- The deadline covers TCP connect, TLS handshake and all reads/writes. Timeouts
+  throw `std::runtime_error`; there is no automatic retry or reconnect.
+- Requests send `Connection: close`, so an instance is intended for one
+  request/response exchange (plus optional reads of that response). A failed
+  exchange leaves the connection in an unspecified state and it should not be
+  reused.
+- Destruction attempts a non-blocking `SSL_shutdown()` and then closes the
+  socket through `TcpSocket` RAII.
+- `TLSClient` is **not thread-safe**. Calls on one instance must be serialised;
+  `BodySink` callbacks run synchronously on the calling thread and exceptions
+  from the sink propagate out of `stream()`/`exchange()`.
+
+### Request and response semantics
+
+- `exchange(request, maxBytes)` returns status, headers and the decoded body as
+  a `std::string`.
+- `stream(request, sink, maxBytes)` emits decoded body chunks through `BodySink`
+  and returns status, headers and the decoded byte count. It is intended for
+  large responses and avoids buffering the complete body.
+- For `exchange()`/`stream()`, `maxBytes` limits the **decoded body** (default
+  256 MiB). The raw `read()` path limits the complete raw response size.
+- `HttpResponse::header(name)` performs case-insensitive lookup; stored header
+  names are lowercase. `HttpResponse::ok()` is true for status 200-299.
+- `HttpRequest` defaults to `GET /` with `Accept: application/json`. The builder
+  adds `Host`, `User-Agent`, optional `Accept`/`Content-Type`, caller headers,
+  `Content-Length` when applicable and `Connection: close`.
+- Request validation rejects empty method/host/path, whitespace/CR/LF injection
+  in method/host/path/headers and invalid header names.
+
+### HTTP validation and limits
+
+The response parser is intentionally strict:
+
+- Response headers are limited to **64 KiB**; the header block must end with
+  `\r\n\r\n`. Folded headers are rejected.
+- Status codes must be three digits in the range 100-599.
+- `Content-Length` must be a decimal number without overflow; conflicting values
+  are rejected.
+- `Transfer-Encoding` accepts only `identity` and a final `chunked` token;
+  combining `Content-Length` with `Transfer-Encoding` is rejected.
+- Chunked bodies support chunk extensions and trailers, validate CRLF
+  delimiters and detect truncation. Chunk-size lines and trailer lines are
+  limited to **8 KiB** each.
+- Responses without `Content-Length` or `Transfer-Encoding` are read until the
+  peer closes the connection. Clean TLS close is required; unexpected EOF
+  without a proper close is reported as a TLS error.
+- Truncated or malformed responses throw `std::runtime_error`. Error messages
+  use operation prefixes such as `Connection failed`, `TLS handshake failed`,
+  `TLS read failed` and `TLS stream failed`.
+- Static helpers `extractPayload()`, `getHttpStatusCode()` and the
+  `ensureHttpSuccess()` overloads operate on already-received bytes and do not
+  perform network I/O. `ensureHttpSuccess()` extracts at most 513 body bytes
+  for the error message, so large error responses do not cause a full body
+  copy.
+
+### Memory behavior
+
+- `TLSClient` has no large preallocated members. Each read path uses a **16 KiB**
+  stack buffer (`SSL_RECORD_SIZE`); OpenSSL allocates its own connection state.
+- The serialised request is a local buffer in `sendRequest()` and is released
+  immediately after `write()` completes. Building it transiently holds the
+  caller's `HttpRequest::body`, the intermediate raw string and the returned
+  byte vector. There is no request-size limit.
+- Response headers are limited to 64 KiB logically. Because the limit is
+  checked after appending a read chunk, the header buffer can transiently reach
+  about 80 KiB before throwing; it is released after header parsing.
+- `stream()` does not buffer the decoded body; memory use is controlled by the
+  caller's `BodySink`.
+- `exchange()` buffers the decoded body up to `maxBytes`. For a known
+  `Content-Length` up to 1 MiB, the string reserves that exact size; larger or
+  unknown-length bodies grow geometrically with the requested capacity capped
+  at `maxBytes`. Error paths free the partially collected body on unwinding.
+- Raw `read()` writes into the caller's vector. `clear()` retains its existing
+  capacity, the raw response size is limited by `maxBytes`, and the capacity is
+  not shrunk after the call.
+- Chunked framing keeps only a small look-ahead buffer (normally about one
+  16 KiB read). Overlong chunk-size or trailer lines fail at the 8 KiB limit
+  instead of growing without bound.
+
+### TLS security
+
+- OpenSSL **3.0+** is required. TLS 1.2 is the minimum protocol version.
+- Peer certificates are verified against the system trust store
+  (`SSL_CTX_set_default_verify_paths()`).
+- Hostnames are verified with DNS SAN matching via `SSL_set1_host()` and sent
+  as SNI. IP literals are verified as IP SANs via
+  `X509_VERIFY_PARAM_set1_ip_asc()` and are not sent as SNI.
+- There is no option to disable certificate or hostname verification.
+- OpenSSL error handling checks `SSL_get_error()` before draining the OpenSSL
+  error queue so timeout and socket errors are classified correctly.
+
+### Platform layer and maintenance
+
+The transport core (`TLSClient`, `TlsConnection`, `HttpParser`, `Deadline`) is
+platform-independent and contains no `#ifdef _WIN32`. CMake selects exactly one
+socket implementation (`TcpSocketPosix.cpp` or `TcpSocketWin32.cpp`); both
+implement the same `TcpSocket` methods and platform helper functions declared
+in `TcpSocket.h`. Porting to another platform means implementing that interface
+and adding the source file to the CMake `WIN32`/non-`WIN32` selection.
+
+Typical maintenance points:
+
+- timeouts and idle caps: `Deadline.h`
+- connect/socket behavior: platform `TcpSocket*.cpp`
+- TLS/OpenSSL policy and verification: `TlsConnection.cpp`
+- request validation/serialisation: `HttpRequest.cpp`
+- HTTP framing, chunking and size limits: `HttpParser.h/.cpp`
+- public API and orchestration: `TLSClient.h/.cpp`
+
 ## Topping up Turbo credits (`protocol::TopUpTurbo`)
 
 The `protocol::TopUpTurbo` helper tops up the ArDrive Turbo (winc) credit

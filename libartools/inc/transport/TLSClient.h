@@ -28,6 +28,41 @@
 
 namespace artools {
 namespace transport {
+
+/**
+ * @brief Synchronous TLS 1.2+ HTTP/1.1 client with certificate verification.
+ *
+ * The client connects during construction, validates the peer certificate and
+ * hostname (or IP SAN), enforces an overall deadline with a per-operation idle
+ * timeout and supports both buffered and streaming HTTP exchanges.
+ *
+ * @details
+ * The public class is a thin orchestration layer over focused internal
+ * components in `libartools/src/transport/`:
+ * - `Deadline` enforces the overall timeout (default 5 minutes) and a 30 second
+ *   idle timeout per socket operation.
+ * - `TcpSocket` (with POSIX and Win32 implementations selected at build time)
+ *   owns the descriptor, performs a fail-fast non-blocking connect and applies
+ *   per-operation timeouts.
+ * - `TlsConnection` owns the OpenSSL context/SSL object, configures TLS 1.2+
+ *   certificate/hostname/IP-SAN verification and SNI, and formats TLS/socket
+ *   errors.
+ * - `HttpRequest` validates and serialises requests; `HttpParser` validates
+ *   response heads, framing and chunked bodies through `StreamResponseReader`.
+ *
+ * `stream()` and `exchange()` share `StreamResponseReader` plus a `BodySink`;
+ * `exchange()` merely collects the sink output into a string. The raw `write()`
+ * and `read()` compatibility methods reuse the same request builder, TLS layer
+ * and response parser (raw `read()` returns the complete raw response bytes).
+ *
+ * Limits: response headers max 64 KiB; decoded body max 256 MiB by default
+ * (`maxBytes`); raw `read()` limits the complete raw response size. Requests
+ * send `Connection: close`, so one instance is intended for one exchange and
+ * is neither copyable, movable nor thread-safe. Failures throw
+ * `std::runtime_error`; there are no automatic retries or reconnects. See
+ * `docs/library.md` for the module layout, timeout/lifecycle rules, framing
+ * validation and platform-layer maintenance notes.
+ */
 class TLSClient {
 
 public:
@@ -55,7 +90,21 @@ public:
     std::vector<HttpHeader> headers;
     std::string body;
 
+    /**
+     * @brief Returns the value of the first header with the given name.
+     *
+     * Header names are matched case-insensitively against the stored
+     * lowercase names.
+     *
+     * @param name the header name
+     * @return     the header value, or an empty string if not present
+     */
     std::string header(const std::string &name) const;
+
+    /**
+     * @brief Reports whether the response status is a 2xx success code.
+     * @return true if status is in the range 200-299
+     */
     bool ok() const { return status >= 200 && status <= 299; }
   };
 
@@ -68,28 +117,99 @@ public:
   using BodySink =
       std::function<void(const std::uint8_t *data, std::size_t size)>;
 
+  /**
+   * @brief Default construction is disabled; use the connecting constructors.
+   */
   TLSClient() = delete;
+
+  /**
+   * @brief Copy construction is disabled because TLS state is uniquely owned.
+   */
   TLSClient(const TLSClient &) = delete;
+
+  /**
+   * @brief Move construction is disabled because TLS state is bound to a socket.
+   */
   TLSClient(TLSClient &&) = delete;
+
+  /**
+   * @brief Closes the TLS connection with a best-effort shutdown.
+   */
   ~TLSClient();
 
+  /**
+   * @brief Connects to a TLS endpoint and performs the TLS handshake.
+   *
+   * @param address      the hostname or IP address of the endpoint
+   * @param port         the TCP port as a string
+   * @param totalTimeout overall deadline for connect, handshake and I/O
+   * @throws std::runtime_error if connecting, verification or handshake fails
+   */
   TLSClient(const std::string address, const std::string port,
             std::chrono::milliseconds totalTimeout = std::chrono::minutes(5));
+
+  /**
+   * @brief Connects to port 443 on the given host.
+   *
+   * @param address the hostname or IP address of the endpoint
+   * @throws std::runtime_error if connecting, verification or handshake fails
+   */
   TLSClient(const std::string address) : TLSClient(address, "443") {}
 
+  /**
+   * @brief Writes raw bytes to the TLS connection.
+   *
+   * @param data the bytes to send
+   * @return     the number of bytes written
+   * @throws std::runtime_error if writing fails or the deadline expires
+   */
   std::size_t write(const BinaryContainer_t &data);
+
+  /**
+   * @brief Reads one complete raw HTTP response from the TLS connection.
+   *
+   * @param data     receives the raw response bytes
+   * @param maxBytes maximum response size in bytes
+   * @return         the number of response bytes stored in data
+   * @throws std::runtime_error if the response is malformed, truncated,
+   *         exceeds maxBytes or the deadline expires
+   */
   std::size_t read(BinaryContainer_t &data,
                    std::size_t maxBytes = kMaxResponseBytes);
 
-  /// Builds a complete HTTP/1.1 request from a structured request.
+  /**
+   * @brief Builds a complete HTTP/1.1 request from a structured request.
+   *
+   * @param request the request fields to serialise
+   * @return        the raw request bytes
+   * @throws std::runtime_error if the request contains invalid values
+   */
   static BinaryContainer_t buildHttpRequest(const HttpRequest &request);
 
-  /// Sends a request and collects the decoded response body.
+  /**
+   * @brief Sends a request and collects the decoded response body.
+   *
+   * @param request  the HTTP request to send
+   * @param maxBytes maximum decoded response body size in bytes
+   * @return         the response status, headers and decoded body
+   * @throws std::runtime_error if sending, parsing or size checks fail
+   */
   HttpResponse exchange(const HttpRequest &request,
                         std::size_t maxBytes = kMaxResponseBytes);
 
-  /// Sends a request and streams the decoded response body into sink without
-  /// buffering the full body in memory.
+  /**
+   * @brief Sends a request and streams the decoded response body into a sink.
+   *
+   * The response body is delivered incrementally without buffering the full
+   * body in memory.
+   *
+   * @param request  the HTTP request to send
+   * @param sink     callback receiving decoded body chunks
+   * @param maxBytes maximum decoded response body size in bytes
+   * @return         the response status, headers and decoded body size
+   * @throws std::runtime_error if sending, parsing, size checks or the sink
+   *         fail
+   */
   HttpStreamResult stream(const HttpRequest &request, const BodySink &sink,
                           std::size_t maxBytes = kMaxResponseBytes);
 
@@ -102,6 +222,7 @@ public:
    *
    * @param response the raw HTTP response bytes
    * @return         the payload (body) as a string
+   * @throws std::runtime_error if the response is malformed or truncated
    */
   static std::string extractPayload(const BinaryContainer_t &response);
 
@@ -131,6 +252,13 @@ public:
   static void ensureHttpSuccess(const BinaryContainer_t &response,
                                 const std::string &context);
 
+  /**
+   * @brief Verifies that a structured response carries a 2xx status code.
+   *
+   * @param response the structured HTTP response
+   * @param context  caller identifier included in the error message
+   * @throws std::runtime_error if the status is not 2xx
+   */
   static void ensureHttpSuccess(const HttpResponse &response,
                                 const std::string &context);
 
